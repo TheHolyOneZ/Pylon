@@ -120,6 +120,7 @@ pub fn run() {
             commands::vault::vault_update_credential,
             commands::vault::vault_get_credential,
             commands::vault::vault_list_credentials,
+            commands::vault::vault_credential_secret,
             commands::vault::vault_delete_credential,
             commands::vault::vault_is_unlocked,
             commands::vault::vault_connect,

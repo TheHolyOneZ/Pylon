@@ -9,6 +9,7 @@ use crate::{
     ssh::{self, AuthParams},
     ssh_config::{self, SshConfigHost},
     terminal::TerminalRegistry,
+    transfer::TransferRegistry,
     watcher_store::{PersistedWatcherConfig, SuspendedWatcherRegistry, WatcherStore},
 };
 
@@ -16,7 +17,11 @@ fn outcome_json(o: ConnectOutcome) -> serde_json::Value {
     match o {
         ConnectOutcome::Connected(info) => serde_json::json!({ "status": "connected", "info": info }),
         ConnectOutcome::NeedsHostKey(v) => {
-            let status = if v.status == "changed" { "host_key_changed" } else { "host_key_unknown" };
+            let status = match v.status.as_str() {
+                    "changed" => "host_key_changed",
+                    "other_type" => "host_key_other_type",
+                    _ => "host_key_unknown",
+                };
             serde_json::json!({ "status": status, "verification": v })
         }
     }
@@ -38,6 +43,7 @@ fn auth_from(
         private_key: private_key.filter(|k| !k.trim().is_empty()),
         key_passphrase: key_passphrase.filter(|p| !p.is_empty()),
         expected_fingerprint: None,
+        expected_key_type: None,
     }
 }
 
@@ -96,6 +102,7 @@ pub fn teardown_session(app: &AppHandle, session_id: &str) {
         suspended.push(persisted.clone());
         let _ = tauri::Emitter::emit(app, "sync://suspended", &persisted);
     }
+    app.state::<TransferRegistry>().abort_session(session_id, crate::transfer::ABORT_DISCONNECTED);
     app.state::<TerminalRegistry>().close_for_session(session_id);
     app.state::<SessionRegistry>().remove(session_id);
 }
@@ -126,10 +133,19 @@ pub async fn test_connection(
     blocking(move || {
         let auth = auth_from(host, port, username, password, private_key, key_passphrase);
         let start = std::time::Instant::now();
-        let (sess, key) = ssh::handshake(&auth.host, auth.port)?;
+        let known_types = known_hosts::known_key_types(&auth.host, auth.port);
+        let (sess, key) = ssh::handshake(&auth.host, auth.port, &known_types)?;
         let handshake_ms = start.elapsed().as_millis();
         match known_hosts::check_host_key(&auth.host, auth.port, &key.key)? {
             HostKeyStatus::Known => {}
+            HostKeyStatus::OtherType { known_types, .. } => {
+                return Ok(serde_json::json!({
+                    "success": false, "reason": "host_key_other_type",
+                    "fingerprint": key.fingerprint, "key_type": key.key_type,
+                    "known_types": known_types,
+                    "latency_ms": handshake_ms,
+                }));
+            }
             HostKeyStatus::Unknown { .. } => {
                 return Ok(serde_json::json!({
                     "success": false, "reason": "host_key_unknown",

@@ -20,12 +20,13 @@ export type ConnectionState =
   | { error: string };
 
 export interface HostKeyVerification {
-  status: "known" | "unknown" | "changed";
+  status: "known" | "unknown" | "changed" | "other_type";
   fingerprint: string;
   old_fingerprint: string | null;
   key_type: string;
   host: string;
   port: number;
+  known_types?: string[];
 }
 
 export interface SshConfigHost {
@@ -86,6 +87,7 @@ export interface TransferRecord {
   sha256_local: string | null;
   sha256_remote: string | null;
   checksum_verified: boolean | null;
+  checksum_note?: string | null;
   retry_count: number;
   started_at: string | null;
   finished_at: string | null;
@@ -114,6 +116,7 @@ export interface ChecksumResult {
   sha256_local: string;
   sha256_remote: string | null;
   verified: boolean;
+  note?: string | null;
 }
 
 export interface Credential {

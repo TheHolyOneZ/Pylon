@@ -34,11 +34,11 @@ export function PolicyBanner() {
   const { overwritePolicy, setOverwritePolicy } = useFileStore();
   if (overwritePolicy === "ask") return null;
   return (
-    <div className="flex h-7 shrink-0 items-center gap-2 border-b border-pylon-amber/20 bg-pylon-amber/8 px-3 text-xs">
-      <span className="flex-1 text-slate-300">
-        Existing files will be <strong className="font-medium text-pylon-amber">{overwritePolicy === "overwrite_all" ? "overwritten" : "skipped"}</strong> without asking
+    <div className="flex h-7 shrink-0 items-center gap-2 border-b border-warn/20 bg-warn/8 px-3 text-xs">
+      <span className="flex-1 text-fg-2">
+        Existing files will be <strong className="font-medium text-warn">{overwritePolicy === "overwrite_all" ? "overwritten" : "skipped"}</strong> without asking
       </span>
-      <button onClick={() => setOverwritePolicy("ask")} className="text-slate-400 hover:text-slate-100">Ask again</button>
+      <button onClick={() => setOverwritePolicy("ask")} className="text-fg-2 hover:text-fg">Ask again</button>
     </div>
   );
 }
@@ -46,8 +46,8 @@ export function PolicyBanner() {
 export function NewFolderRow({ onCommit, onCancel }: { onCommit: (name: string) => void; onCancel: () => void }) {
   const [v, setV] = useState("");
   return (
-    <div className="flex h-7 items-center gap-2 bg-pylon-cyan/8 px-3">
-      <FolderPlus size={15} className="shrink-0 text-pylon-cyan" />
+    <div className="flex h-7 items-center gap-2 bg-accent/8 px-3">
+      <FolderPlus size={15} className="shrink-0 text-accent-text" />
       <input
         autoFocus
         value={v}
@@ -60,7 +60,7 @@ export function NewFolderRow({ onCommit, onCancel }: { onCommit: (name: string) 
         }}
         placeholder="New folder name"
         spellCheck={false}
-        className="h-[22px] min-w-0 flex-1 rounded border border-pylon-cyan/60 bg-void-950 px-1.5 text-[13px] text-slate-50 outline-none"
+        className="h-[22px] min-w-0 flex-1 rounded-sm border border-accent/60 bg-panel px-1.5 text-sm text-fg outline-none"
       />
     </div>
   );
@@ -247,7 +247,7 @@ export function RemotePane() {
 
   if (!session) {
     return (
-      <div data-pane="remote" className="flex h-full min-w-0 flex-col items-center justify-center bg-void-800">
+      <div data-pane="remote" className="flex h-full min-w-0 flex-col items-center justify-center bg-raised">
         <EmptyState
           icon={<Server size={18} />}
           title="No server connected"
@@ -267,10 +267,10 @@ export function RemotePane() {
     <>
       {creating && <NewFolderRow onCommit={createFolder} onCancel={() => setCreating(false)} />}
       {deleting.map((p) => (
-        <div key={`del-${p}`} className="flex h-7 items-center gap-2 bg-pylon-red/8 px-3 text-[13px] text-slate-400">
-          <Spinner className="text-pylon-red" />
+        <div key={`del-${p}`} className="flex h-7 items-center gap-2 bg-danger/8 px-3 text-sm text-fg-2">
+          <Spinner className="text-danger" />
           <span className="min-w-0 flex-1 truncate line-through">{p.split("/").pop()}</span>
-          <span className="text-xs text-pylon-red/80">Deleting…</span>
+          <span className="text-xs text-danger/80">Deleting…</span>
         </div>
       ))}
       {batches
@@ -284,12 +284,10 @@ export function RemotePane() {
   const filtering = remoteFilter.trim() !== "" || typeFilter !== "all";
 
   return (
-    <div data-pane="remote" className="relative flex h-full min-w-0 flex-col bg-void-800" onPointerDownCapture={() => setActivePane("remote")}>
+    <div data-pane="remote" className="relative flex h-full min-w-0 flex-col bg-raised" onPointerDownCapture={() => setActivePane("remote")}>
       <PaneHeader
         pane="remote"
         label={session.label}
-        icon={<Server size={13} />}
-        accentClass="bg-pylon-violet/12 text-pylon-violet"
         canBack={remoteHistoryIndex > 0}
         canForward={remoteHistoryIndex < remoteHistory.length - 1}
         onBack={() => navigateRemoteBack(session.id)}
@@ -346,7 +344,7 @@ export function RemotePane() {
                 } />
             ) : filtering ? (
               <EmptyState icon={<FolderOpen size={18} />} title="No matches" hint={remoteFilter ? `Nothing here matches “${remoteFilter}”.` : "No items of this type."}
-                action={<button onClick={() => { setRemoteFilter(""); setTypeFilter("all"); }} className="text-xs text-pylon-cyan hover:underline">Clear filter</button>} />
+                action={<button onClick={() => { setRemoteFilter(""); setTypeFilter("all"); }} className="text-xs text-accent-text hover:underline">Clear filter</button>} />
             ) : (
               <EmptyState icon={<FolderOpen size={18} />} title="This folder is empty" hint="Drop files here to upload them." />
             )

@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { MotionLevel, ThemeName, normaliseTheme } from "../lib/theme";
 
-export type ThemeName = "deep-void" | "night" | "soft-void" | "neon" | "amber" | "rose" | "forest";
+export type { ThemeName } from "../lib/theme";
 export type HostKeyPolicy = "ask" | "auto-accept" | "strict";
 export type DefaultShell = "" | "bash" | "zsh" | "fish" | "sh";
 
@@ -22,6 +23,7 @@ export interface AppSettings {
   hostKeyPolicy: HostKeyPolicy;
 
   theme: ThemeName;
+  motion: MotionLevel;
   sidebarWidth: number;
 
   defaultLocalPath: string;
@@ -40,14 +42,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bandwidthLimitKbps: 0,
   autoVerifyChecksum: true,
   autoStripMetadata: false,
-  termFontFamily: '"JetBrains Mono", "JetBrainsMono Nerd Font", "Cascadia Code", Menlo, Consolas, "Symbols Nerd Font Mono", monospace',
+  termFontFamily: '"JetBrains Mono Variable", "JetBrains Mono", "JetBrainsMono Nerd Font", "Cascadia Code", Menlo, Consolas, "Symbols Nerd Font Mono", monospace',
   termFontSize: 13,
   termScrollback: 10000,
   defaultShell: "",
   terminalFollowsBrowser: true,
   vaultAutoLockMinutes: 30,
   hostKeyPolicy: "ask",
-  theme: "deep-void",
+  theme: "dusk",
+  motion: "full",
   sidebarWidth: 232,
   defaultLocalPath: "",
   autoReconnect: true,
@@ -63,13 +66,18 @@ export const useSettingsStore = create<SettingsStore>()(
     }),
     {
       name: "pylon-settings",
-      version: 2,
+      version: 3,
       migrate: (persisted: any, version) => {
         const s = { ...DEFAULT_SETTINGS, ...(persisted ?? {}) };
         if (version < 2) {
           const old = String(s.defaultShell ?? "");
           s.defaultShell = old === "/bin/bash" || old === "" ? "" : ((old.split("/").pop() ?? "") as DefaultShell);
           if (s.defaultChunkKb === 512) s.defaultChunkKb = 256;
+        }
+        if (version < 3) {
+          s.theme = normaliseTheme(s.theme);
+          if (typeof s.termFontFamily === "string" && s.termFontFamily.startsWith('"JetBrains Mono",')) s.termFontFamily = DEFAULT_SETTINGS.termFontFamily;
+          if (s.sidebarWidth < 160) s.sidebarWidth = 160;
         }
         return s;
       },

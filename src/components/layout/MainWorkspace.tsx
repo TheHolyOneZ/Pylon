@@ -7,52 +7,54 @@ import { TerminalPane } from "../terminal/TerminalPane";
 import { TransfersPanel } from "../transfers/TransfersPanel";
 import { SyncPanel } from "../sync/SyncPanel";
 import { SettingsPanel } from "../settings/SettingsPanel";
+import { IconButton, Segmented } from "../ui/primitives";
+import { modKey } from "../../lib/path";
 
 function BottomTabs({ collapsed }: { collapsed: boolean }) {
   const { bottomMode, setBottomMode } = useUiStore();
-  const modes: { id: BottomMode; label: string; icon: React.ReactNode }[] = [
-    { id: "terminal", label: "Terminal", icon: <SquareTerminal size={13} /> },
-    { id: "log", label: "Activity", icon: <Activity size={13} /> },
-    { id: "split", label: "Both", icon: <Columns2 size={13} /> },
+  const modes: { value: Exclude<BottomMode, "hidden">; label: React.ReactNode }[] = [
+    { value: "terminal", label: <><SquareTerminal size={12} /> Terminal</> },
+    { value: "log", label: <><Activity size={12} /> Activity</> },
+    { value: "split", label: <><Columns2 size={12} /> Both</> },
   ];
   return (
-    <div className="flex h-8 shrink-0 items-center gap-0.5 border-t border-void-600 bg-void-900 px-1.5">
-      {modes.map((m) => {
-        const on = !collapsed && bottomMode === m.id;
-        return (
+    <div className="flex h-9 shrink-0 items-center gap-1 border-t border-line-1 bg-ground px-2">
+      {collapsed ? (
+        modes.map((m) => (
           <button
-            key={m.id}
-            onClick={() => setBottomMode(m.id)}
-            className={`flex h-6 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${on ? "bg-void-700 text-slate-100" : "text-slate-500 hover:bg-void-800 hover:text-slate-200"}`}
+            key={m.value}
+            onClick={() => setBottomMode(m.value)}
+            className="flex h-6 items-center gap-1.5 rounded-sm px-2 text-2xs font-medium text-fg-3 transition-colors duration-ui hover:bg-hover hover:text-fg"
           >
-            {m.icon}
             {m.label}
           </button>
-        );
-      })}
+        ))
+      ) : (
+        <Segmented size="sm" label="Bottom panel" value={bottomMode as Exclude<BottomMode, "hidden">} onChange={setBottomMode} options={modes} />
+      )}
       <div className="flex-1" />
       {!collapsed && (
-        <button onClick={() => setBottomMode("hidden")} title="Hide panel" className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-void-700 hover:text-slate-200">
+        <IconButton onClick={() => setBottomMode("hidden")} title={`Hide panel (${modKey()}+\`)`} aria-label="Hide panel" className="h-6 w-6">
           <ChevronDown size={14} />
-        </button>
+        </IconButton>
       )}
     </div>
   );
 }
 
-const handle = "relative h-px bg-void-600 transition-colors hover:bg-pylon-cyan/60 data-[resize-handle-active]:bg-pylon-cyan before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']";
+const handle = "relative h-px bg-line-2 transition-colors hover:bg-accent/60 data-[resize-handle-active]:bg-accent before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']";
 
 export function MainWorkspace() {
   const { activeTab, bottomMode } = useUiStore();
 
-  if (activeTab === "transfers") return <div className="min-w-0 flex-1 overflow-hidden"><TransfersPanel /></div>;
-  if (activeTab === "sync") return <div className="min-w-0 flex-1 overflow-hidden"><SyncPanel /></div>;
-  if (activeTab === "settings") return <div className="min-w-0 flex-1 overflow-hidden"><SettingsPanel /></div>;
-  if (activeTab === "terminal") return <div className="min-w-0 flex-1 overflow-hidden"><TerminalPane /></div>;
+  if (activeTab === "transfers") return <div className="min-w-0 flex-1 overflow-hidden bg-panel"><TransfersPanel /></div>;
+  if (activeTab === "sync") return <div className="min-w-0 flex-1 overflow-hidden bg-panel"><SyncPanel /></div>;
+  if (activeTab === "settings") return <div className="min-w-0 flex-1 overflow-hidden bg-panel"><SettingsPanel /></div>;
+  if (activeTab === "terminal") return <div className="min-w-0 flex-1 overflow-hidden bg-panel"><TerminalPane /></div>;
 
   const showBottom = bottomMode !== "hidden";
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-panel">
       <PanelGroup direction="vertical" autoSaveId="pylon-files-vertical" className="flex-1">
         <Panel id="files" order={1} defaultSize={64} minSize={25}>
           <FileExplorer />
@@ -69,7 +71,7 @@ export function MainWorkspace() {
                   {bottomMode === "split" && (
                     <PanelGroup direction="horizontal" autoSaveId="pylon-bottom-split" className="h-full">
                       <Panel id="bt" order={1} defaultSize={60} minSize={25}><TerminalPane /></Panel>
-                      <PanelResizeHandle className="w-px bg-void-600 hover:bg-pylon-cyan/60" />
+                      <PanelResizeHandle className="w-px bg-line-2 hover:bg-accent/60" />
                       <Panel id="bl" order={2} defaultSize={40} minSize={20}><ActivityLog /></Panel>
                     </PanelGroup>
                   )}

@@ -22,17 +22,17 @@ export function ChmodModal({ path, currentPerm, onApply, onClose }: Props) {
   return (
     <Modal onClose={onClose} width={420} icon={<Lock size={16} />} title="Permissions" subtitle={<span className="font-mono">{name}</span>}>
       <ModalBody className="space-y-4">
-        <table className="w-full text-[13px]">
+        <table className="w-full text-sm">
           <thead>
-            <tr className="text-xs text-slate-500">
+            <tr className="text-xs text-fg-3">
               <th className="pb-2 text-left font-medium" />
               {WHAT.map(([w]) => <th key={w} className="pb-2 font-medium">{w}</th>)}
             </tr>
           </thead>
           <tbody>
             {WHO.map(([who, shift]) => (
-              <tr key={who} className="border-t border-void-600">
-                <td className="py-2 text-slate-300">{who}</td>
+              <tr key={who} className="border-t border-line-1">
+                <td className="py-2 text-fg-2">{who}</td>
                 {WHAT.map(([w, bit]) => {
                   const mask = bit << shift;
                   return (
@@ -46,7 +46,7 @@ export function ChmodModal({ path, currentPerm, onApply, onClose }: Props) {
           </tbody>
         </table>
         <div className="flex items-center gap-3">
-          <span className="text-xs text-slate-500">Octal</span>
+          <span className="text-xs text-fg-3">Octal</span>
           <Input
             mono
             value={text}
@@ -57,11 +57,11 @@ export function ChmodModal({ path, currentPerm, onApply, onClose }: Props) {
             }}
             className="w-20"
           />
-          <span className="font-mono text-xs text-slate-400">{formatPermissions(mode)}</span>
+          <span className="font-mono text-xs text-fg-2">{formatPermissions(mode)}</span>
         </div>
       </ModalBody>
       <ModalFooter>
-        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="quiet" onClick={onClose}>Cancel</Button>
         <Button variant="primary" onClick={() => { onApply(mode); onClose(); }} disabled={text.length < 3}>Apply</Button>
       </ModalFooter>
     </Modal>

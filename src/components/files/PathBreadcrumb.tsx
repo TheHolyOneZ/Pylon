@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import { ChevronRight, HardDrive, Home, Star, StarOff } from "lucide-react";
+import { ChevronRight, Folder, HardDrive, Home, Star, StarOff } from "lucide-react";
 import { useFileStore } from "../../stores/fileStore";
-import { localCrumbs, remoteCrumbs } from "../../lib/path";
+import { localCrumbs, modKey, remoteCrumbs } from "../../lib/path";
 import * as api from "../../lib/tauri";
 import { ContextMenu, ContextMenuEntry } from "./ContextMenu";
 
@@ -32,18 +32,29 @@ export function PathBreadcrumb({ path, side, onNavigate, homePath, editSignal }:
     lastSignal.current = editSignal;
   }, [editSignal]);
 
-  const [clipped, setClipped] = useState(false);
+  const measure = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
   useLayoutEffect(() => {
-    const el = trail.current;
-    if (!el) return;
-    el.scrollLeft = el.scrollWidth;
-    const update = () => setClipped(el.scrollLeft > 1);
+    const box = trail.current;
+    const full = measure.current;
+    if (!box || !full) return;
+    const update = () => setCompact(full.scrollWidth > box.clientWidth - 8);
     update();
-    const ro = new ResizeObserver(() => { el.scrollLeft = el.scrollWidth; update(); });
-    ro.observe(el);
-    el.addEventListener("scroll", update, { passive: true });
-    return () => { ro.disconnect(); el.removeEventListener("scroll", update); };
-  }, [path, editing]);
+    const ro = new ResizeObserver(update);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [path, editing, crumbs.length]);
+
+  function openAncestors(e: React.MouseEvent) {
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const items: ContextMenuEntry[] = crumbs.slice(0, -1).reverse().map((c) => ({
+      label: c.label || "/",
+      icon: <Folder size={13} />,
+      onClick: () => onNavigate(c.path),
+    }));
+    setMenu({ x: r.left, y: r.bottom + 4, items });
+  }
 
   function startEdit() {
     setEditVal(path);
@@ -74,7 +85,7 @@ export function PathBreadcrumb({ path, side, onNavigate, homePath, editSignal }:
     }
     if (sideBookmarks.length) {
       items.push({ separator: true });
-      for (const b of sideBookmarks) items.push({ label: b.label, icon: <Star size={13} className="fill-pylon-amber/60 text-pylon-amber" />, onClick: () => onNavigate(b.path) });
+      for (const b of sideBookmarks) items.push({ label: b.label, icon: <Star size={13} className="fill-accent/40 text-accent-text" />, onClick: () => onNavigate(b.path) });
     }
     setMenu({ x: r.left, y: r.bottom + 4, items });
   }
@@ -93,42 +104,60 @@ export function PathBreadcrumb({ path, side, onNavigate, homePath, editSignal }:
             if (e.key === "Escape") setEditing(false);
           }}
           spellCheck={false}
-          className="h-7 min-w-0 flex-1 rounded-md border border-pylon-cyan/60 bg-void-950 px-2 font-mono text-xs text-slate-100 outline-none"
+          className="h-7 min-w-0 flex-1 rounded-sm bg-sunken px-2 font-mono text-xs text-fg shadow-[inset_0_0_0_1px_var(--accent-line),0_0_0_3px_var(--accent-soft)] outline-none"
         />
       ) : (
         <div
           ref={trail}
           onDoubleClick={startEdit}
           onClick={(e) => { if (e.target === e.currentTarget) startEdit(); }}
-          title="Click empty space or press Ctrl+L to type a path"
-          className="no-scrollbar flex h-7 min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap rounded-md border border-void-600 bg-void-950/40 px-1 hover:border-void-500"
-          style={{
-            scrollbarWidth: "none",
-            ...(clipped ? { maskImage: "linear-gradient(to right, transparent, #000 28px)", WebkitMaskImage: "linear-gradient(to right, transparent, #000 28px)" } : {}),
-          }}
+          title={`${path}\nClick empty space or press ${modKey()}+L to type a path`}
+          className="relative flex h-7 min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap rounded-sm bg-sunken px-1 shadow-[inset_0_0_0_1px_var(--line-1)] transition-shadow duration-ui hover:shadow-[inset_0_0_0_1px_var(--line-3)]"
         >
-          {crumbs.map((c, i) => {
-            const last = i === crumbs.length - 1;
-            return (
+          <div ref={measure} aria-hidden className="pointer-events-none invisible absolute left-1 top-0 flex h-full items-center">
+            {crumbs.map((c, i) => (
               <span key={c.path} className="flex shrink-0 items-center">
-                {i > 0 && <ChevronRight size={12} className="shrink-0 text-slate-600" />}
-                <button
-                  onClick={() => !last && onNavigate(c.path)}
-                  className={`rounded px-1.5 py-0.5 text-xs ${last ? "font-medium text-slate-100" : "text-slate-400 hover:bg-void-700 hover:text-slate-100"}`}
-                >
-                  {c.label}
-                </button>
+                {i > 0 && <ChevronRight size={12} className="shrink-0" />}
+                <span className="px-1.5 text-xs font-medium">{c.label}</span>
               </span>
-            );
-          })}
+            ))}
+          </div>
+          {compact && crumbs.length > 1 ? (
+            <>
+              <button
+                onClick={openAncestors}
+                title="Show parent folders"
+                className="shrink-0 rounded-xs px-1.5 py-0.5 text-xs text-fg-3 transition-colors duration-ui hover:bg-hover hover:text-fg"
+              >
+                …
+              </button>
+              <ChevronRight size={12} className="shrink-0 text-fg-4" />
+              <span className="min-w-0 truncate px-1.5 text-xs font-medium text-fg">{crumbs.at(-1)?.label}</span>
+            </>
+          ) : (
+            crumbs.map((c, i) => {
+              const last = i === crumbs.length - 1;
+              return (
+                <span key={c.path} className="flex shrink-0 items-center">
+                  {i > 0 && <ChevronRight size={12} className="shrink-0 text-fg-4" />}
+                  <button
+                    onClick={() => !last && onNavigate(c.path)}
+                    className={`rounded-xs px-1.5 py-0.5 text-xs transition-colors duration-ui ${last ? "font-medium text-fg" : "text-fg-3 hover:bg-hover hover:text-fg"}`}
+                  >
+                    {c.label}
+                  </button>
+                </span>
+              );
+            })
+          )}
         </div>
       )}
       <button
         onClick={openBookmarks}
         title="Bookmarks & locations"
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-void-700 ${current ? "text-pylon-amber" : "text-slate-500 hover:text-slate-200"}`}
+        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-sm transition-colors duration-ui hover:bg-hover ${current ? "text-accent-text" : "text-fg-3 hover:text-fg"}`}
       >
-        <Star size={13} className={current ? "fill-pylon-amber" : ""} />
+        <Star size={13} className={current ? "fill-accent" : ""} />
       </button>
       <AnimatePresence>{menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}</AnimatePresence>
     </div>

@@ -28,27 +28,49 @@ function decode(b64: string): Uint8Array {
   return out;
 }
 
-function cssVar(name: string): string {
+function cssVar(name: string, alpha?: number): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v ? `rgb(${v.split(/\s+/).join(",")})` : "#000";
+  if (!v) return "#000";
+  const [r, g, b] = v.split(/\s+/);
+  return alpha === undefined ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+const ANSI_DARK = {
+  black: "#1d2429", brightBlack: "#5c646b",
+  red: "#f2716c", brightRed: "#ff9a94",
+  green: "#81d584", brightGreen: "#a6e8a6",
+  yellow: "#e9c46a", brightYellow: "#f5da8f",
+  blue: "#7fb4ec", brightBlue: "#a6cdf5",
+  magenta: "#d7a0d2", brightMagenta: "#e8c0e4",
+  cyan: "#92e0c7", brightCyan: "#b6efdc",
+  white: "#c9d0d5", brightWhite: "#f3f6f8",
+};
+
+const ANSI_LIGHT = {
+  black: "#2a3036", brightBlack: "#6b737a",
+  red: "#b3262a", brightRed: "#d0393c",
+  green: "#2f7a37", brightGreen: "#3c8f45",
+  yellow: "#8a5d00", brightYellow: "#a06d00",
+  blue: "#2f68a6", brightBlue: "#3c7cc2",
+  magenta: "#8a4a86", brightMagenta: "#a0589b",
+  cyan: "#0d7a66", brightCyan: "#11907a",
+  white: "#d5dade", brightWhite: "#f4f7f9",
+};
+
 export function terminalTheme(): ITheme {
+  const light = document.documentElement.getAttribute("data-tone") === "light";
   return {
-    background: cssVar("--void-900"),
-    foreground: cssVar("--ink-200"),
-    cursor: cssVar("--accent"),
-    cursorAccent: cssVar("--void-900"),
-    selectionBackground: "rgba(120, 170, 255, 0.28)",
-    black: "#1b1e25", brightBlack: "#5b6273",
-    red: "#f0727b", brightRed: "#ff8f97",
-    green: "#7fd88f", brightGreen: "#9be8a8",
-    yellow: "#e7c263", brightYellow: "#f5d77f",
-    blue: "#6aa8ff", brightBlue: "#8dbdff",
-    magenta: "#c297ff", brightMagenta: "#d4b3ff",
-    cyan: "#5fd3e6", brightCyan: "#85e2f0",
-    white: "#c9ced8", brightWhite: "#f4f6fa",
+    background: cssVar("--c-ground"),
+    foreground: cssVar("--c-fg"),
+    cursor: cssVar("--c-accent"),
+    cursorAccent: cssVar("--c-ground"),
+    selectionBackground: cssVar("--c-accent", light ? 0.22 : 0.26),
+    ...(light ? ANSI_LIGHT : ANSI_DARK),
   };
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pylon:theme", () => applyTerminalSettings());
 }
 
 export function ensureTerminalListeners() {

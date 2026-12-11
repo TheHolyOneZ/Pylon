@@ -138,7 +138,9 @@ fn strip_jpeg(data: &[u8]) -> PylonResult<Vec<u8>> {
 
 const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-fn png_chunks(data: &[u8]) -> PylonResult<Vec<(&[u8; 4], &[u8], usize, usize)>> {
+type PngChunk<'a> = (&'a [u8; 4], &'a [u8], usize, usize);
+
+fn png_chunks(data: &[u8]) -> PylonResult<Vec<PngChunk<'_>>> {
     if !data.starts_with(PNG_SIG) {
         return Err(meta_err("PNG", "not a PNG file"));
     }

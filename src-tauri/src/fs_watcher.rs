@@ -213,7 +213,7 @@ impl WatcherRegistry {
         }
         config.remote_root = normalise_remote_root(&config.remote_root);
         if config.remote_root == "/" && config.sync_deletes {
-            return Err(PylonError::Watcher("Refusing to mirror deletions into the server root (/) — pick a sub-folder".into()));
+            return Err(PylonError::Watcher("Refusing to mirror deletions into the server root (/). Pick a sub-folder".into()));
         }
         if !config.dry_run {
             let sftp = conn.sftp()?;
@@ -587,20 +587,30 @@ fn push_file(conn: &SshConn, local: &Path, meta: &std::fs::Metadata, remote: &st
     rsftp::mkdir_p_with(&sftp, &parent)?;
     let name = remote.rsplit('/').next().unwrap_or("file");
     let tmp = rsftp::join(&parent, &format!(".{name}.pylon-sync-part"));
+    rsftp::restore_interrupted_replace(&sftp, remote);
 
-    let stripped = if cfg.strip_metadata && crate::metadata::is_strippable(local) && meta.len() <= crate::transfer::STRIP_MAX_BYTES {
-        let raw = std::fs::read(local)?;
-        Some(crate::metadata::strip_bytes(&raw, local).unwrap_or(raw))
+    let exists = match sftp.lstat(Path::new(remote)) {
+        Ok(_) => true,
+        Err(e) if is_not_found(&e) => false,
+        Err(e) => return Err(sftp_error(&format!("stat {remote}"), &e)),
+    };
+    let existing_perm = if exists { sftp.stat(Path::new(remote)).ok().and_then(|st| st.perm).map(|p| p & 0o7777) } else { None };
+
+    let stripped = if cfg.strip_metadata && crate::metadata::is_strippable(local) {
+        Some(crate::transfer::strip_for_upload(local, meta.len())?)
     } else {
         None
     };
 
+    let tmp_mode = if exists { 0o600 } else { 0o644 };
     let result = (|| -> PylonResult<u64> {
-        let mut f = sftp.create(Path::new(&tmp)).map_err(|e| sftp_error(&format!("create {tmp}"), &e))?;
+        let mut f = sftp
+            .open_mode(Path::new(&tmp), ssh2::OpenFlags::WRITE | ssh2::OpenFlags::CREATE | ssh2::OpenFlags::TRUNCATE, tmp_mode, ssh2::OpenType::File)
+            .map_err(|e| sftp_error(&format!("create {tmp}"), &e))?;
         let mut written = 0u64;
         match &stripped {
             Some(data) => {
-                f.write_all(data)?;
+                f.write_all(data).map_err(|e| conn.io_error(&format!("write {remote}"), &e))?;
                 written = data.len() as u64;
             }
             None => {
@@ -611,19 +621,13 @@ fn push_file(conn: &SshConn, local: &Path, meta: &std::fs::Metadata, remote: &st
                     if n == 0 {
                         break;
                     }
-                    f.write_all(&buf[..n]).map_err(|e| PylonError::Transfer(format!("write {remote}: {e}")))?;
+                    f.write_all(&buf[..n]).map_err(|e| conn.io_error(&format!("write {remote}"), &e))?;
                     written += n as u64;
                 }
             }
         }
         drop(f);
-        match sftp.unlink(Path::new(remote)) {
-            Ok(()) => {}
-            Err(e) if is_not_found(&e) => {}
-            Err(e) => return Err(sftp_error(&format!("replace {remote}"), &e)),
-        }
-        sftp.rename(Path::new(&tmp), Path::new(remote), None)
-            .map_err(|e| sftp_error(&format!("rename into {remote}"), &e))?;
+        rsftp::replace_file(conn, &sftp, &tmp, remote, exists)?;
         Ok(written)
     })();
     if result.is_err() {
@@ -632,20 +636,35 @@ fn push_file(conn: &SshConn, local: &Path, meta: &std::fs::Metadata, remote: &st
     }
 
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
-    #[cfg(unix)]
-    let perm = if cfg.mirror_permissions {
-        use std::os::unix::fs::PermissionsExt;
-        Some(meta.permissions().mode() & 0o7777)
-    } else {
-        None
-    };
-    #[cfg(not(unix))]
-    let perm: Option<u32> = None;
+    let perm = sync_mode(meta, cfg.mirror_permissions, exists, existing_perm);
     if cfg.preserve_timestamps || perm.is_some() {
         let ts = if cfg.preserve_timestamps { mtime } else { None };
         let _ = sftp.setstat(Path::new(remote), ssh2::FileStat { size: None, uid: None, gid: None, perm, atime: ts, mtime: ts });
     }
     result
+}
+
+#[cfg(unix)]
+fn local_perm(meta: &std::fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(meta.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn local_perm(_meta: &std::fs::Metadata) -> Option<u32> {
+    None
+}
+
+fn sync_mode(meta: &std::fs::Metadata, mirror: bool, existed: bool, existing: Option<u32>) -> Option<u32> {
+    if mirror {
+        if let Some(p) = local_perm(meta) {
+            return Some(p);
+        }
+    }
+    if existed {
+        return Some(existing.unwrap_or(0o644));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -665,6 +684,80 @@ mod tests {
         assert!(is_ignored(&root.join(".git/HEAD"), &root, &m));
         assert!(!is_ignored(&root.join("src/main.rs"), &root, &m));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sync_cfg(strip: bool) -> SyncConfig {
+        SyncConfig {
+            id: "t".into(),
+            label: "t".into(),
+            local_root: String::new(),
+            remote_root: String::new(),
+            session_id: String::new(),
+            strip_metadata: strip,
+            active: true,
+            events_processed: 0,
+            bytes_synced: 0,
+            exclude_patterns: vec![],
+            preserve_timestamps: false,
+            mirror_permissions: false,
+            rule: SyncRule::AlwaysOverwrite,
+            from_vault: false,
+            expected_host: String::new(),
+            expected_port: 22,
+            keep_on_disconnect: false,
+            credential_id: String::new(),
+            expected_fingerprint: String::new(),
+            protected_patterns: vec![],
+            dry_run: false,
+            max_file_size_kb: None,
+            sync_deletes: false,
+            initial_sync_only: false,
+            waiting_for_session: false,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_keeps_the_remote_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(conn) = crate::ssh::test_conn() else { return };
+        let d = std::env::temp_dir().join(format!("pylon-sync-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("local")).unwrap();
+        std::fs::create_dir_all(d.join("remote")).unwrap();
+        for (name, mode) in [(".env", 0o600), ("deploy.sh", 0o755)] {
+            let remote = d.join("remote").join(name);
+            std::fs::write(&remote, b"old").unwrap();
+            std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(mode)).unwrap();
+            let local = d.join("local").join(name);
+            std::fs::write(&local, b"new contents").unwrap();
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let meta = std::fs::metadata(&local).unwrap();
+            push_file(&conn, &local, &meta, &remote.to_string_lossy(), &sync_cfg(false)).unwrap();
+            assert_eq!(std::fs::read(&remote).unwrap(), b"new contents");
+            assert_eq!(std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777, mode, "{name}");
+        }
+        let fresh_local = d.join("local").join("new.txt");
+        std::fs::write(&fresh_local, b"x").unwrap();
+        let fresh_remote = d.join("remote").join("new.txt");
+        push_file(&conn, &fresh_local, &std::fs::metadata(&fresh_local).unwrap(), &fresh_remote.to_string_lossy(), &sync_cfg(false)).unwrap();
+        assert_ne!(std::fs::metadata(&fresh_remote).unwrap().permissions().mode() & 0o777, 0o600);
+        let leftovers: Vec<_> = std::fs::read_dir(d.join("remote")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains("pylon")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn sync_refuses_to_push_an_unstrippable_image() {
+        let Some(conn) = crate::ssh::test_conn() else { return };
+        let d = std::env::temp_dir().join(format!("pylon-sync-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let local = d.join("photo.jpg");
+        std::fs::write(&local, b"\xff\xd8\xff\xe1 broken gps exif").unwrap();
+        let remote = d.join("uploaded.jpg");
+        let e = push_file(&conn, &local, &std::fs::metadata(&local).unwrap(), &remote.to_string_lossy(), &sync_cfg(true)).unwrap_err().to_string();
+        assert!(e.starts_with("Not uploaded"), "{e}");
+        assert!(!remote.exists());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

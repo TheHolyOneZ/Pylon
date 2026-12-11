@@ -1,4 +1,5 @@
 use std::{
+    ffi::{c_char, c_int, c_ulong, c_void, CString},
     net::{TcpStream, ToSocketAddrs},
     path::PathBuf,
     sync::{
@@ -8,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use ssh2::{Prompt, Session, Sftp};
+use ssh2::{MethodType, Prompt, Session, Sftp};
 
 use crate::error::{PylonError, PylonResult};
 
@@ -24,6 +25,7 @@ pub struct AuthParams {
     pub private_key: Option<String>,
     pub key_passphrase: Option<String>,
     pub expected_fingerprint: Option<String>,
+    pub expected_key_type: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +40,52 @@ pub struct SshConn {
     pub sess: Session,
     sftp: Arc<Mutex<Option<Arc<Sftp>>>>,
     dead: Arc<AtomicBool>,
+    posix: Arc<Mutex<PosixRename>>,
+}
+
+extern "C" {
+    fn libssh2_sftp_init(session: *mut c_void) -> *mut c_void;
+    fn libssh2_sftp_shutdown(sftp: *mut c_void) -> c_int;
+    fn libssh2_sftp_last_error(sftp: *mut c_void) -> c_ulong;
+    fn libssh2_sftp_posix_rename_ex(
+        sftp: *mut c_void,
+        source: *const c_char,
+        source_len: usize,
+        dest: *const c_char,
+        dest_len: usize,
+    ) -> c_int;
+}
+
+const LIBSSH2_FX_OP_UNSUPPORTED: c_int = 8;
+const LIBSSH2_ERROR_SFTP_PROTOCOL: c_int = -31;
+
+struct RawSftp {
+    raw: *mut c_void,
+    sess: Session,
+}
+
+unsafe impl Send for RawSftp {}
+
+impl Drop for RawSftp {
+    fn drop(&mut self) {
+        let _guard = self.sess.raw();
+        unsafe {
+            libssh2_sftp_shutdown(self.raw);
+        }
+    }
+}
+
+#[derive(Default)]
+enum PosixRename {
+    #[default]
+    Untried,
+    Unsupported,
+    Ready(RawSftp),
+}
+
+pub enum AtomicRename {
+    Done,
+    Unsupported,
 }
 
 const TRANSPORT_LOST: [i32; 5] = [
@@ -69,7 +117,70 @@ fn io_looks_transport_lost(e: &std::io::Error) -> bool {
 
 impl SshConn {
     pub fn new(sess: Session) -> Self {
-        Self { sess, sftp: Arc::new(Mutex::new(None)), dead: Arc::new(AtomicBool::new(false)) }
+        Self {
+            sess,
+            sftp: Arc::new(Mutex::new(None)),
+            dead: Arc::new(AtomicBool::new(false)),
+            posix: Arc::new(Mutex::new(PosixRename::Untried)),
+        }
+    }
+
+    pub fn posix_rename(&self, src: &str, dst: &str) -> PylonResult<AtomicRename> {
+        let (Ok(c_src), Ok(c_dst)) = (CString::new(src), CString::new(dst)) else {
+            return Err(PylonError::Sftp(format!("rename into {dst}: invalid file name")));
+        };
+        let mut slot = self.posix.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(*slot, PosixRename::Unsupported) {
+            return Ok(AtomicRename::Unsupported);
+        }
+        if matches!(*slot, PosixRename::Untried) {
+            let raw = {
+                let mut guard = self.sess.raw();
+                let sess_ptr = &mut *guard as *mut _ as *mut c_void;
+                unsafe { libssh2_sftp_init(sess_ptr) }
+            };
+            if raw.is_null() {
+                *slot = PosixRename::Unsupported;
+                return Ok(AtomicRename::Unsupported);
+            }
+            *slot = PosixRename::Ready(RawSftp { raw, sess: self.sess.clone() });
+        }
+        let PosixRename::Ready(handle) = &*slot else { return Ok(AtomicRename::Unsupported) };
+        let (rc, sftp_code) = {
+            let _guard = self.sess.raw();
+            unsafe {
+                let rc = libssh2_sftp_posix_rename_ex(
+                    handle.raw,
+                    c_src.as_ptr(),
+                    c_src.as_bytes().len(),
+                    c_dst.as_ptr(),
+                    c_dst.as_bytes().len(),
+                );
+                let code = if rc == LIBSSH2_ERROR_SFTP_PROTOCOL { libssh2_sftp_last_error(handle.raw) as i32 } else { 0 };
+                (rc, code)
+            }
+        };
+        match rc {
+            0 => Ok(AtomicRename::Done),
+            LIBSSH2_FX_OP_UNSUPPORTED => {
+                *slot = PosixRename::Unsupported;
+                Ok(AtomicRename::Unsupported)
+            }
+            LIBSSH2_ERROR_SFTP_PROTOCOL if sftp_code == LIBSSH2_FX_OP_UNSUPPORTED => {
+                *slot = PosixRename::Unsupported;
+                Ok(AtomicRename::Unsupported)
+            }
+            LIBSSH2_ERROR_SFTP_PROTOCOL => {
+                let e = ssh2::Error::new(ssh2::ErrorCode::SFTP(sftp_code), "rename failed");
+                Err(sftp_error(&format!("rename into {dst}"), &e))
+            }
+            code => {
+                *slot = PosixRename::Untried;
+                let e = ssh2::Error::new(ssh2::ErrorCode::Session(code), "rename failed");
+                self.note(&e);
+                Err(sftp_error(&format!("rename into {dst}"), &e))
+            }
+        }
     }
 
     pub fn is_dead(&self) -> bool {
@@ -206,18 +317,26 @@ pub fn tcp_connect(host: &str, port: u16) -> PylonResult<TcpStream> {
     }
     let (addr, e) = last_err.unwrap();
     let hint = match e.kind() {
-        std::io::ErrorKind::TimedOut => " (timed out — host unreachable or port filtered)",
-        std::io::ErrorKind::ConnectionRefused => " (connection refused — is SSH running on that port?)",
+        std::io::ErrorKind::TimedOut => " (timed out. The host is unreachable or the port is filtered)",
+        std::io::ErrorKind::ConnectionRefused => " (connection refused. Is SSH running on that port?)",
         _ => "",
     };
     Err(PylonError::Ssh(format!("TCP connect to {addr} failed: {e}{hint}")))
 }
 
-pub fn handshake(host: &str, port: u16) -> PylonResult<(Session, HostKeyInfo)> {
+pub fn handshake(host: &str, port: u16, prefer_key_types: &[String]) -> PylonResult<(Session, HostKeyInfo)> {
     let tcp = tcp_connect(host, port)?;
     let mut sess = Session::new().map_err(|e| PylonError::Ssh(e.to_string()))?;
     sess.set_blocking(true);
     sess.set_timeout(SESSION_TIMEOUT_MS);
+    if !prefer_key_types.is_empty() {
+        if let Ok(supported) = sess.supported_algs(MethodType::HostKey) {
+            let order = crate::known_hosts::host_key_algorithm_order(prefer_key_types, &supported);
+            if !order.is_empty() {
+                let _ = sess.method_pref(MethodType::HostKey, &order);
+            }
+        }
+    }
     sess.set_tcp_stream(tcp);
     sess.handshake()
         .map_err(|e| PylonError::Ssh(format!("SSH handshake with {host}:{port} failed: {e}")))?;
@@ -257,13 +376,13 @@ pub fn resolve_private_key(input: &str) -> PylonResult<String> {
     }
     if t.starts_with("PuTTY-User-Key-File") {
         return Err(PylonError::Ssh(
-            "PuTTY .ppk keys are not supported — convert it with PuTTYgen (Conversions → Export OpenSSH key)".into(),
+            "PuTTY .ppk keys are not supported. Convert it in PuTTYgen with Conversions, Export OpenSSH key".into(),
         ));
     }
     let path = expand_tilde(t);
     if path.extension().map(|e| e == "pub").unwrap_or(false) {
         return Err(PylonError::Ssh(format!(
-            "{} is a public key — select the private key file (without .pub)",
+            "{} is a public key. Select the private key file (without .pub)",
             path.display()
         )));
     }
@@ -271,7 +390,7 @@ pub fn resolve_private_key(input: &str) -> PylonResult<String> {
         .map_err(|e| PylonError::Ssh(format!("Cannot read key file {}: {e}", path.display())))?;
     if text.trim_start().starts_with("PuTTY-User-Key-File") {
         return Err(PylonError::Ssh(
-            "PuTTY .ppk keys are not supported — convert it with PuTTYgen (Conversions → Export OpenSSH key)".into(),
+            "PuTTY .ppk keys are not supported. Convert it in PuTTYgen with Conversions, Export OpenSSH key".into(),
         ));
     }
     if !text.contains("PRIVATE KEY-----") {
@@ -313,10 +432,10 @@ pub fn authenticate(sess: &Session, auth: &AuthParams) -> PylonResult<()> {
             let msg = e.to_string();
             let encrypted = key.contains("ENCRYPTED") || is_encrypted_openssh_key(&key);
             if encrypted && pass.is_none() {
-                return Err(PylonError::Ssh("This private key is protected by a passphrase — enter it in the Key passphrase field".into()));
+                return Err(PylonError::Ssh("This private key is protected by a passphrase. Enter it in the Key passphrase field".into()));
             }
             if encrypted {
-                return Err(PylonError::Ssh(format!("Key rejected — wrong passphrase or the server does not accept this key ({msg})")));
+                return Err(PylonError::Ssh(format!("Key rejected. The passphrase is wrong or the server does not accept this key ({msg})")));
             }
             return Err(PylonError::Ssh(format!("Server rejected the private key for {user}: {msg}")));
         }
@@ -339,7 +458,7 @@ pub fn authenticate(sess: &Session, auth: &AuthParams) -> PylonResult<()> {
         if !sess.authenticated() {
             if !password_allowed && !kbd_allowed {
                 return Err(PylonError::Ssh(format!(
-                    "Server does not accept password authentication (offers: {methods}) — use an SSH key"
+                    "The server does not accept password authentication (it offers: {methods}). Use an SSH key"
                 )));
             }
             return Err(PylonError::Ssh(format!(
@@ -351,7 +470,7 @@ pub fn authenticate(sess: &Session, auth: &AuthParams) -> PylonResult<()> {
         sess.userauth_agent(user).map_err(|e| {
             let msg = e.to_string();
             if msg.to_lowercase().contains("sock") || msg.contains("connect") || msg.contains("agent") && msg.contains("fail") {
-                PylonError::Ssh(format!("SSH agent not available or has no usable key ({msg}) — use Password or SSH Key auth"))
+                PylonError::Ssh(format!("The SSH agent is not available or has no usable key ({msg}). Use Password or SSH key instead"))
             } else {
                 PylonError::Ssh(format!("SSH agent authentication failed: {msg}"))
             }
@@ -383,17 +502,39 @@ fn is_encrypted_openssh_key(key: &str) -> bool {
 }
 
 pub fn open_pinned(auth: &AuthParams) -> PylonResult<SshConn> {
-    let (sess, key) = handshake(&auth.host, auth.port)?;
+    let prefer = match auth.expected_key_type.as_deref().filter(|t| !t.is_empty()) {
+        Some(t) => vec![t.to_string()],
+        None => crate::known_hosts::known_key_types(&auth.host, auth.port),
+    };
+    let (sess, key) = handshake(&auth.host, auth.port, &prefer)?;
     if let Some(expected) = auth.expected_fingerprint.as_deref() {
         if !expected.is_empty() && expected != key.fingerprint {
             return Err(PylonError::Ssh(format!(
-                "Host key for {}:{} changed mid-session (expected {expected}, got {}) — refusing to connect",
+                "The host key for {}:{} changed during the session (expected {expected}, got {}). Pylon refused to connect",
                 auth.host, auth.port, key.fingerprint
             )));
         }
     }
     authenticate(&sess, auth)?;
     Ok(SshConn::new(sess))
+}
+
+#[cfg(test)]
+pub(crate) fn test_conn() -> Option<SshConn> {
+    let v = std::env::var("PYLON_TEST_SSH").ok()?;
+    let mut p = v.splitn(4, ':');
+    let host = p.next()?.to_string();
+    let port = p.next()?.parse().ok()?;
+    let username = p.next()?.to_string();
+    let dir = PathBuf::from(p.next()?);
+    let auth = AuthParams {
+        host,
+        port,
+        username,
+        private_key: Some(dir.join("user_ed25519").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    Some(open_pinned(&auth).expect("PYLON_TEST_SSH is set but the test server refused the connection"))
 }
 
 #[cfg(test)]
@@ -424,7 +565,7 @@ mod tests {
 
         let io: std::io::Error = lost.into();
         assert!(io_looks_transport_lost(&io));
-        let other = std::io::Error::new(std::io::ErrorKind::Other, "permission denied");
+        let other = std::io::Error::other("permission denied");
         assert!(!io_looks_transport_lost(&other));
     }
 }

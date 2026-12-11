@@ -10,6 +10,7 @@ export interface ContextMenuItem {
   disabled?: boolean;
   shortcut?: string;
   separator?: never;
+  heading?: never;
 }
 
 export interface ContextMenuSeparator {
@@ -20,9 +21,21 @@ export interface ContextMenuSeparator {
   danger?: never;
   disabled?: never;
   shortcut?: never;
+  heading?: never;
 }
 
-export type ContextMenuEntry = ContextMenuItem | ContextMenuSeparator;
+export interface ContextMenuHeading {
+  heading: string;
+  separator?: never;
+  label?: never;
+  icon?: never;
+  onClick?: never;
+  danger?: never;
+  disabled?: never;
+  shortcut?: never;
+}
+
+export type ContextMenuEntry = ContextMenuItem | ContextMenuSeparator | ContextMenuHeading;
 
 interface Props {
   x: number;
@@ -35,7 +48,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [focus, setFocus] = useState(-1);
-  const actionable = items.map((it, i) => (!("separator" in it && it.separator) && !it.disabled ? i : -1)).filter((i) => i >= 0);
+  const actionable = items.map((it, i) => (!it.separator && !it.heading && !it.disabled ? i : -1)).filter((i) => i >= 0);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -90,11 +103,12 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       exit={{ opacity: 0 }}
       transition={{ duration: 0.08 }}
       style={{ left: pos.left, top: pos.top, position: "fixed", transformOrigin: "top left" }}
-      className="z-[9999] min-w-[196px] max-w-[300px] rounded-lg bg-void-800 p-1 shadow-popover"
+      className="z-[9999] min-w-[196px] max-w-[300px] rounded-md bg-raised p-1 shadow-float"
       onContextMenu={(e) => e.preventDefault()}
     >
       {items.map((item, i) => {
-        if ("separator" in item && item.separator) return <div key={i} className="mx-1 my-1 h-px bg-void-600" />;
+        if (item.separator) return <div key={i} className="mx-1 my-1 h-px bg-line-2" />;
+        if (item.heading) return <div key={i} role="presentation" className="px-2 pb-1 pt-1.5 text-2xs font-semibold text-fg-3">{item.heading}</div>;
         const mi = item as ContextMenuItem;
         return (
           <button
@@ -103,13 +117,13 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
             disabled={mi.disabled}
             onMouseEnter={() => setFocus(i)}
             onClick={() => { mi.onClick(); onClose(); }}
-            className={`flex h-7 w-full items-center gap-2.5 rounded-md px-2 text-left text-[12.5px] disabled:opacity-40 ${
-              focus === i ? (mi.danger ? "bg-pylon-red/12 text-pylon-red" : "bg-void-600 text-slate-100") : mi.danger ? "text-pylon-red" : "text-slate-300"
+            className={`flex h-7 w-full items-center gap-2.5 rounded-sm px-2 text-left text-xs disabled:opacity-40 ${
+              focus === i ? (mi.danger ? "bg-danger/12 text-danger" : "bg-line-2 text-fg") : mi.danger ? "text-danger" : "text-fg-2"
             }`}
           >
             <span className="flex w-4 shrink-0 items-center justify-center opacity-80">{mi.icon}</span>
             <span className="flex-1 truncate">{mi.label}</span>
-            {mi.shortcut && <span className="ml-3 shrink-0 text-[11px] text-slate-500">{mi.shortcut}</span>}
+            {mi.shortcut && <span className="ml-3 shrink-0 text-2xs text-fg-3">{mi.shortcut}</span>}
           </button>
         );
       })}

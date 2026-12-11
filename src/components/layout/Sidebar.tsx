@@ -1,39 +1,45 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import {
-  ArrowLeftRight, FolderTree, KeyRound, Lock, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, RefreshCw,
+  ArrowLeftRight, FolderTree, KeyRound, Lock, PanelLeft, PanelLeftClose, PanelLeftOpen, Pencil, Plug, Plus, RefreshCw,
   Settings, SquareTerminal, Trash2, Unplug,
 } from "lucide-react";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useServerStore, SavedServer } from "../../stores/serverStore";
+import { useServerStore } from "../../stores/serverStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useTransferStore, isActive } from "../../stores/transferStore";
 import { useSyncStore } from "../../stores/syncStore";
-import { PylonTab, Credential } from "../../types";
+import { PylonTab } from "../../types";
 import { ContextMenu, ContextMenuEntry } from "../files/ContextMenu";
 import { Spinner } from "../ui/primitives";
-import { toast } from "../../stores/toastStore";
-import { errMsg } from "../../lib/format";
 import { modKey } from "../../lib/path";
-import { useHostKeyFlow } from "../modals/HostKeyModal";
+import { useOpenConnection } from "./useOpenConnection";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { copyCredentialToSidebar } from "../../lib/vaultExport";
+import { useNarrow } from "../../lib/usePulse";
+import { glide } from "../../lib/motion";
 
-function NavItem({ icon, label, active, collapsed, onClick, badge, hint }: {
-  icon: React.ReactNode; label: string; active: boolean; collapsed: boolean; onClick: () => void; badge?: number; hint?: string;
+function NavItem({ icon, label, active, collapsed, onClick, badge, hint, navKey }: {
+  icon: React.ReactNode; label: string; active: boolean; collapsed: boolean; onClick: () => void; badge?: number; hint?: string; navKey?: string;
 }) {
   return (
     <button
       onClick={onClick}
+      data-nav={navKey}
+      aria-label={badge ? `${label}, ${badge}` : label}
+      aria-current={active ? "page" : undefined}
       title={collapsed ? `${label}${hint ? ` (${hint})` : ""}` : hint}
-      className={`relative flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors ${
-        active ? "bg-void-700 text-slate-50" : "text-slate-400 hover:bg-void-800 hover:text-slate-100"
+      className={`relative flex h-8 w-full items-center gap-2.5 rounded-sm text-sm transition-colors duration-ui ${collapsed ? "justify-center px-0" : "px-2"} ${
+        active ? "bg-raised text-fg shadow-[inset_0_0_0_1px_var(--line-1)]" : "text-fg-2 hover:bg-hover hover:text-fg"
       }`}
     >
-      {active && <span className="absolute -left-2 top-1.5 h-5 w-[3px] rounded-r bg-pylon-cyan" />}
-      <span className={`shrink-0 ${active ? "text-pylon-cyan" : ""}`}>{icon}</span>
+      <span className={`shrink-0 transition-colors duration-ui ${active ? "text-accent-text" : ""}`}>{icon}</span>
       {!collapsed && <span className="flex-1 truncate text-left">{label}</span>}
       {!!badge && (
-        <span className={`tabular rounded-full bg-pylon-cyan/15 px-1.5 text-[10.5px] font-medium leading-[18px] text-pylon-cyan ${collapsed ? "absolute -right-0.5 -top-0.5" : ""}`}>
+        <span
+          className={`tabular rounded-full bg-accent-soft px-1.5 text-2xs font-semibold leading-[17px] text-accent-text ${collapsed ? "absolute -right-0.5 -top-1 min-w-[17px] px-1" : ""}`}
+        >
           {badge}
         </span>
       )}
@@ -44,7 +50,7 @@ function NavItem({ icon, label, active, collapsed, onClick, badge, hint }: {
 function SectionLabel({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="flex h-7 items-center justify-between px-2 pt-2">
-      <span className="text-[11px] font-medium text-slate-500">{children}</span>
+      <span className="text-2xs font-semibold text-fg-3">{children}</span>
       {action}
     </div>
   );
@@ -58,18 +64,23 @@ function ServerRow({ title, sub, status, collapsed, active, busy, onClick, onCon
     <button
       onClick={onClick}
       onContextMenu={onContextMenu}
+      aria-label={`${title}, ${sub}${status === "live" ? ", connected" : ""}`}
       title={collapsed ? `${title}\n${sub}` : sub}
-      className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors ${
-        active ? "bg-void-700" : "hover:bg-void-800"
+      className={`flex w-full items-center gap-2.5 rounded-sm py-1.5 text-left transition-colors duration-ui ${collapsed ? "justify-center px-0" : "px-2"} ${
+        active ? "bg-raised shadow-[inset_0_0_0_1px_var(--line-1)]" : "hover:bg-hover"
       }`}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-        {busy ? <Spinner className="h-3 w-3 text-pylon-cyan" /> : <span className={`h-2 w-2 rounded-full ${status === "live" ? "bg-pylon-green" : "border border-slate-600"}`} />}
+        {busy ? (
+          <Spinner className="h-3 w-3 text-accent-text" />
+        ) : (
+          <span className={`h-2 w-2 rounded-full ${status === "live" ? "bg-accent" : "shadow-[inset_0_0_0_1.5px_rgb(var(--c-fg-4))]"}`} />
+        )}
       </span>
       {!collapsed && (
         <span className="min-w-0 flex-1">
-          <span className={`block truncate text-[13px] leading-tight ${active ? "text-slate-50" : "text-slate-300"}`}>{title}</span>
-          <span className="block truncate text-[11px] leading-tight text-slate-500">{sub}</span>
+          <span className={`block truncate text-sm leading-tight ${active ? "text-fg" : "text-fg-2"}`}>{title}</span>
+          <span className="block truncate font-mono text-2xs leading-tight text-fg-3">{sub}</span>
         </span>
       )}
     </button>
@@ -77,16 +88,38 @@ function ServerRow({ title, sub, status, collapsed, active, busy, onClick, onCon
 }
 
 export function Sidebar() {
-  const { connections, activeSessionId, setActiveSession, disconnectFromServer, vaultUnlocked, credentials, credentialIdBySession, connectVault } = useConnectionStore();
+  const { connections, activeSessionId, setActiveSession, disconnectFromServer, vaultUnlocked, credentials, credentialIdBySession } = useConnectionStore();
   const { servers, remove } = useServerStore();
   const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
   const { sidebarOpen, toggleSidebar, activeTab, setActiveTab, setConnectModal, setVaultModal } = useUiStore();
   const activeTransfers = useTransferStore((s) => s.transfers.filter((t) => isActive(t.state)).length);
   const syncCount = useSyncStore((s) => s.syncs.length);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(null);
-  const [busyCred, setBusyCred] = useState<string | null>(null);
-  const hostKey = useHostKeyFlow();
-  const collapsed = !sidebarOpen;
+  const { openServer, openCredential, busyCred, hostKeyElement } = useOpenConnection();
+  const confirm = useConfirm();
+  const narrow = useNarrow(1100);
+  const collapsed = !sidebarOpen || narrow;
+  const navRef = useRef<HTMLElement>(null);
+  const pip = useRef<HTMLSpanElement>(null);
+  const placed = useRef(false);
+
+  useLayoutEffect(() => {
+    const root = navRef.current;
+    const el = root?.querySelector<HTMLElement>(`[data-nav="${activeTab}"]`);
+    if (!pip.current) return;
+    if (!el || !root) {
+      pip.current.style.opacity = "0";
+      return;
+    }
+    const y = el.getBoundingClientRect().top - root.getBoundingClientRect().top + (el.offsetHeight - 16) / 2;
+    if (!placed.current) {
+      placed.current = true;
+      pip.current.style.transform = `translateY(${y}px)`;
+      pip.current.style.opacity = "1";
+      return;
+    }
+    glide(pip.current, { y, opacity: 1 });
+  });
 
   const liveFor = (host: string, port: number, user: string) =>
     connections.find((c) => c.host === host && c.port === port && c.username === user);
@@ -97,51 +130,33 @@ export function Sidebar() {
     (c) => !servers.some((s) => s.host === c.host && s.port === c.port && s.username === c.username) && !(credentialIdBySession[c.id] && vaultUnlocked),
   );
 
-  function openServer(server: SavedServer) {
-    const live = liveFor(server.host, server.port, server.username);
-    if (live) {
-      setActiveSession(live.id);
-      if (activeTab !== "terminal") setActiveTab("files");
-    } else setConnectModal(true, server);
-  }
-
-  async function openCredential(cred: Credential) {
-    const liveId = Object.entries(credentialIdBySession).find(([, c]) => c === cred.id)?.[0];
-    if (liveId) { setActiveSession(liveId); return; }
-    setBusyCred(cred.id);
-    try {
-      const r = await connectVault(cred.id);
-      if (r.kind === "host_key") await hostKey.prompt(r.verification, { credentialId: cred.id });
-      setActiveTab(activeTab === "terminal" ? "terminal" : "files");
-    } catch (e) {
-      toast.error(`Couldn't connect to ${cred.label}`, errMsg(e));
-    } finally {
-      setBusyCred(null);
-    }
-  }
-
-  const nav: { tab: PylonTab; icon: React.ReactNode; label: string; badge?: number }[] = [
-    { tab: "files", icon: <FolderTree size={16} />, label: "Files" },
-    { tab: "terminal", icon: <SquareTerminal size={16} />, label: "Terminal" },
-    { tab: "sync", icon: <RefreshCw size={16} />, label: "Sync", badge: syncCount || undefined },
-    { tab: "transfers", icon: <ArrowLeftRight size={16} />, label: "Transfers", badge: activeTransfers || undefined },
+  const nav: { tab: PylonTab; icon: React.ReactNode; label: string; badge?: number; hint: string }[] = [
+    { tab: "files", icon: <FolderTree size={16} />, label: "Files", hint: `${modKey()}+1` },
+    { tab: "terminal", icon: <SquareTerminal size={16} />, label: "Terminal", hint: `${modKey()}+2` },
+    { tab: "sync", icon: <RefreshCw size={16} />, label: "Sync", badge: syncCount || undefined, hint: `${modKey()}+3` },
+    { tab: "transfers", icon: <ArrowLeftRight size={16} />, label: "Transfers", badge: activeTransfers || undefined, hint: `${modKey()}+4` },
   ];
 
   return (
-    <aside style={{ width: collapsed ? 52 : sidebarWidth }} className="flex shrink-0 flex-col overflow-hidden border-r border-void-600 bg-void-900 transition-[width] duration-150">
+    <aside
+      ref={navRef}
+      style={{ width: collapsed ? 56 : sidebarWidth }}
+      className="relative flex shrink-0 flex-col overflow-hidden border-r border-line-1 bg-ground transition-[width] duration-move ease-settle"
+    >
+      <span ref={pip} aria-hidden className="pointer-events-none absolute left-0 top-0 z-[1] h-4 w-[3px] rounded-r-xs bg-accent opacity-0" />
       <nav className="flex flex-col gap-0.5 px-2 pt-2">
         {nav.map((n) => (
-          <NavItem key={n.tab} icon={n.icon} label={n.label} badge={n.badge} collapsed={collapsed} active={activeTab === n.tab} onClick={() => setActiveTab(n.tab)} />
+          <NavItem key={n.tab} navKey={n.tab} icon={n.icon} label={n.label} badge={n.badge} hint={n.hint} collapsed={collapsed} active={activeTab === n.tab} onClick={() => setActiveTab(n.tab)} />
         ))}
       </nav>
 
-      <div className="mx-3 my-2 h-px bg-void-600" />
+      <div className="mx-3 my-2 h-px bg-line-2" />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {!collapsed && (
           <SectionLabel
             action={
-              <button onClick={() => setConnectModal(true)} title={`New connection (${modKey()}+N)`} className="flex h-5 w-5 items-center justify-center rounded text-slate-500 hover:bg-void-700 hover:text-slate-200">
+              <button onClick={() => setConnectModal(true)} title={`New connection (${modKey()}+N)`} aria-label="New connection" className="flex h-5 w-5 items-center justify-center rounded-xs text-fg-3 transition-colors duration-ui hover:bg-hover hover:text-fg">
                 <Plus size={13} />
               </button>
             }
@@ -182,7 +197,7 @@ export function Sidebar() {
             <ServerRow
               key={conn.id}
               title={conn.label}
-              sub={`${conn.username}@${conn.host} · not saved`}
+              sub={`${conn.username}@${conn.host}, not saved`}
               status="live"
               active={conn.id === activeSessionId}
               collapsed={collapsed}
@@ -196,7 +211,7 @@ export function Sidebar() {
           {!collapsed && sortedServers.length === 0 && unsaved.length === 0 && !(vaultUnlocked && credentials.length > 0) && (
             <button
               onClick={() => setConnectModal(true)}
-              className="mt-1 flex w-full items-center gap-2 rounded-md border border-dashed border-void-500 px-2.5 py-2 text-xs text-slate-400 hover:border-pylon-cyan/50 hover:text-slate-200"
+              className="mt-1 flex w-full items-center gap-2 rounded-sm px-2 py-2 text-xs text-fg-2 shadow-[inset_0_0_0_1px_var(--line-2)] transition-[box-shadow,color] duration-ui hover:text-fg hover:shadow-[inset_0_0_0_1px_var(--accent-line)]"
             >
               <Plus size={13} /> Add a server
             </button>
@@ -206,7 +221,7 @@ export function Sidebar() {
         {vaultUnlocked && credentials.length > 0 && (
           <>
             {!collapsed && <SectionLabel>ZVault</SectionLabel>}
-            {collapsed && <div className="mx-1 my-2 h-px bg-void-600" />}
+            {collapsed && <div className="mx-1 my-2 h-px bg-line-2" />}
             <div className="space-y-px">
               {credentials.map((cred) => {
                 const liveId = Object.entries(credentialIdBySession).find(([, c]) => c === cred.id)?.[0];
@@ -220,6 +235,18 @@ export function Sidebar() {
                     busy={busyCred === cred.id}
                     collapsed={collapsed}
                     onClick={() => openCredential(cred)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({
+                        x: e.clientX, y: e.clientY,
+                        items: [
+                          { label: liveId ? "Show" : "Connect", icon: <Plug size={13} />, onClick: () => openCredential(cred) },
+                          { label: "Copy to sidebar…", icon: <PanelLeft size={13} />, onClick: () => copyCredentialToSidebar(cred, confirm) },
+                          { label: "Open ZVault", icon: <KeyRound size={13} />, onClick: () => setVaultModal(true) },
+                          ...(liveId ? [{ separator: true } as ContextMenuEntry, { label: "Disconnect", icon: <Unplug size={13} />, onClick: () => disconnectFromServer(liveId) } as ContextMenuEntry] : []),
+                        ],
+                      });
+                    }}
                   />
                 );
               })}
@@ -228,33 +255,35 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="space-y-0.5 border-t border-void-600 p-2">
+      <div className="space-y-0.5 border-t border-line-1 p-2">
         <button
           onClick={() => setVaultModal(true)}
-          title={collapsed ? (vaultUnlocked ? "ZVault — unlocked" : "ZVault — locked") : "Encrypted credential vault"}
-          className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-[13px] text-slate-400 hover:bg-void-800 hover:text-slate-100"
+          title={collapsed ? (vaultUnlocked ? "ZVault, unlocked" : "ZVault, locked") : "Encrypted credential vault"}
+          className={`flex h-8 w-full items-center gap-2.5 rounded-sm text-sm text-fg-2 transition-colors duration-ui hover:bg-hover hover:text-fg ${collapsed ? "justify-center" : "px-2"}`}
         >
-          {vaultUnlocked ? <KeyRound size={16} className="shrink-0 text-pylon-amber" /> : <Lock size={16} className="shrink-0" />}
+          {vaultUnlocked ? <KeyRound size={16} className="shrink-0" /> : <Lock size={16} className="shrink-0 text-fg-3" />}
           {!collapsed && (
             <>
               <span className="flex-1 text-left">ZVault</span>
-              <span className={`text-[11px] ${vaultUnlocked ? "text-pylon-amber" : "text-slate-500"}`}>{vaultUnlocked ? "Unlocked" : "Locked"}</span>
+              <span className="text-2xs text-fg-3">{vaultUnlocked ? "Unlocked" : "Locked"}</span>
             </>
           )}
         </button>
-        <NavItem icon={<Settings size={16} />} label="Settings" collapsed={collapsed} active={activeTab === "settings"} onClick={() => setActiveTab("settings")} />
-        <button
-          onClick={toggleSidebar}
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-[13px] text-slate-500 hover:bg-void-800 hover:text-slate-200"
-        >
-          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-          {!collapsed && <span>Collapse</span>}
-        </button>
+        <NavItem navKey="settings" icon={<Settings size={16} />} label="Settings" hint={`${modKey()}+,`} collapsed={collapsed} active={activeTab === "settings"} onClick={() => setActiveTab("settings")} />
+        {!narrow && (
+          <button
+            onClick={toggleSidebar}
+            title={collapsed ? `Show names (${modKey()}+B)` : `Collapse to icons (${modKey()}+B)`}
+            className={`flex h-8 w-full items-center gap-2.5 rounded-sm text-sm text-fg-3 transition-colors duration-ui hover:bg-hover hover:text-fg ${collapsed ? "justify-center" : "px-2"}`}
+          >
+            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            {!collapsed && <span>Collapse</span>}
+          </button>
+        )}
       </div>
 
       <AnimatePresence>{ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}</AnimatePresence>
-      {hostKey.element}
+      {hostKeyElement}
     </aside>
   );
 }

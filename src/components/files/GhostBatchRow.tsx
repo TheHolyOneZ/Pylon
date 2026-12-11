@@ -10,21 +10,23 @@ export function GhostBatchRow({ batch }: { batch: BatchGhost }) {
   const done = batch.state === "completed";
   const name = batch.fileName.replace(/[\\/]+$/, "");
   return (
-    <div className="group relative flex h-7 items-center gap-2 overflow-hidden px-3 text-[13px]">
-      <div
-        className={`absolute inset-y-0 left-0 transition-[width] duration-200 ${failed ? "bg-pylon-red/12" : done ? "bg-pylon-green/12" : "bg-pylon-cyan/10"}`}
-        style={{ width: `${failed ? 100 : pct}%` }}
-      />
+    <div className="group relative flex h-7 items-center gap-2 overflow-hidden px-3 text-sm">
+      <div aria-hidden className="absolute inset-x-2 bottom-0 h-px bg-line-1">
+        <div
+          className={`h-full transition-[width] duration-move ease-settle ${failed ? "bg-danger" : done ? "bg-ok" : "bg-accent"}`}
+          style={{ width: `${failed ? 100 : pct}%` }}
+        />
+      </div>
       <FileIcon name={name} isDir />
-      <span className="relative min-w-0 flex-1 truncate text-slate-400 italic">{name}</span>
-      <span className="relative flex shrink-0 items-center gap-1.5 text-xs text-slate-500">
+      <span className="relative min-w-0 flex-1 truncate text-fg-2">{name}</span>
+      <span className="relative flex shrink-0 items-center gap-1.5 text-xs text-fg-3">
         {batch.direction === "upload" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}
         <span className="tabular">{batch.doneFiles + batch.failedFiles}/{batch.totalFiles} files</span>
-        {failed ? <span className="text-pylon-red">{batch.failedFiles ? `${batch.failedFiles} failed` : "Stopped"}</span> : done ? <span className="text-pylon-green">Done</span> : (
+        {failed ? <span className="text-danger">{batch.failedFiles ? `${batch.failedFiles} failed` : "Stopped"}</span> : done ? <span className="text-ok">Done</span> : (
           <>
             {batch.bps > 0 && <span>{formatSpeed(batch.bps)}</span>}
             <span className="tabular w-9 text-right">{pct.toFixed(0)}%</span>
-            <button onClick={() => cancelBatch(batch.batchId)} title="Cancel folder transfer" className="rounded p-0.5 text-slate-500 hover:bg-void-600 hover:text-pylon-red">
+            <button onClick={() => cancelBatch(batch.batchId)} title="Cancel folder transfer" className="rounded-sm p-0.5 text-fg-3 hover:bg-press hover:text-danger">
               <X size={12} />
             </button>
           </>

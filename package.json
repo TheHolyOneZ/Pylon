@@ -1,6 +1,6 @@
 {
   "name": "pylon",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.15.0",
@@ -11,8 +11,9 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "5",
-    "@fontsource/jetbrains-mono": "5",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/saira": "^5.3.1",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
@@ -21,6 +22,7 @@
     "@xterm/addon-web-links": "0.11.0",
     "@xterm/xterm": "5.5.0",
     "framer-motion": "^11.0.0",
+    "gsap": "^3.15.1",
     "lucide-react": "^0.400.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",

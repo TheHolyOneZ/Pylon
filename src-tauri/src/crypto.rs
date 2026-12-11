@@ -70,7 +70,7 @@ pub fn decrypt(passphrase: &str, blob: &EncryptedBlob) -> PylonResult<Vec<u8>> {
 
     let plaintext = cipher
         .decrypt(nonce, ciphertext.as_ref())
-        .map_err(|_| PylonError::Crypto("Decryption failed — wrong passphrase or corrupt data".into()))?;
+        .map_err(|_| PylonError::Crypto("Decryption failed. The passphrase is wrong or the data is damaged".into()))?;
 
     Ok(plaintext)
 }

@@ -225,7 +225,7 @@ pub async fn upload_directory(
             }
         }
 
-        let (batch_id, cancel) = treg.new_batch();
+        let (batch_id, cancel) = treg.new_batch(&session_id);
         let total_bytes: u64 = files.iter().filter_map(|(p, _)| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
         let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| local_dir.clone());
         let _ = app.emit("transfer://batch-new", serde_json::json!({
@@ -299,7 +299,7 @@ pub async fn download_directory(
             .collect();
         let total_bytes: u64 = all.iter().filter(|e| !e.is_dir).filter_map(|e| e.size).sum();
 
-        let (batch_id, cancel) = treg.new_batch();
+        let (batch_id, cancel) = treg.new_batch(&session_id);
         let name = Path::new(&base).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| remote_dir.clone());
         let _ = app.emit("transfer://batch-new", serde_json::json!({
             "batch_id": &batch_id, "session_id": &session_id, "direction": "download",

@@ -2,7 +2,7 @@
 
 Cross-platform SSH and SFTP desktop client built with [Tauri v2](https://tauri.app), Rust, and React.
 
-**License:** GPL-3.0 | **Version:** 0.3.0 (beta) | **Platforms:** Windows, macOS, Linux
+**License:** GPL-3.0 | **Version:** 0.3.1 (beta) | **Platforms:** Windows, macOS, Linux
 
 > Pylon is in beta. The vault format and configuration schema may change between pre-release versions. Back up your vault before upgrading.
 
@@ -10,7 +10,7 @@ Cross-platform SSH and SFTP desktop client built with [Tauri v2](https://tauri.a
 
 ## Download
 
-### **[→ zsync.eu/pylon](https://zsync.eu/pylon/)**
+### **[zsync.eu/pylon](https://zsync.eu/pylon/)**
 
 Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on the website. No account required. Free and open source under GPL-3.0.
 
@@ -26,7 +26,7 @@ Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on th
 
 | Sync | Transfers |
 |---|---|
-| ![Sync tab](/images/sync.png) | ![Transfers drawer](/images/transfers.png) |
+| ![Sync tab](/images/sync.png) | ![Transfers tab](/images/transfers.png) |
 
 | Settings | ZVault |
 |---|---|
@@ -49,16 +49,26 @@ Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on th
 - Regex and type filter per pane
 - Remote chmod editor
 - Panes refresh automatically when a transfer finishes in the folder you're looking at
+- Every connection is its own tab in the title bar. The + next to the tabs lists your sidebar
+  servers and ZVault servers, plus New connection for a host you haven't saved
 
 ### Transfer Engine
 
 - Real resume: a failed or dropped transfer keeps its partial file (`.name.<id>.pylon-part`)
-  and continues from where it stopped — also across app restarts and reconnects
-- Atomic writes: the destination is only replaced once the copy is complete
-- SHA-256 verification against `sha256sum`/`shasum` on the server for files ≥ 1 MB;
-  a mismatch fails the transfer instead of leaving a silently corrupt file
-- Live speed and ETA in the transfer drawer (Ctrl+J), with a "Verified" badge
-- Pause, resume, cancel (removes the partial) and retry per transfer
+  and continues from where it stopped, also across app restarts and reconnects
+- Safe replace: every file is written under a temporary name, checked, and only then moved over
+  the old one. On OpenSSH servers the swap is a single atomic rename (`posix-rename@openssh.com`).
+  Elsewhere the old file is first renamed to `.name.pylon-bak`; if the swap fails or the connection
+  drops in between, the backup is put back, at the latest on the next upload to that path.
+  Downloads are renamed into place on your disk
+- SHA-256 verification against `sha256sum`/`shasum` on the server for files of 1 MB or more,
+  done before anything is replaced: on a mismatch the transfer fails and your previous copy,
+  local or on the server, stays as it was. Servers that only allow SFTP (no shell commands),
+  or have neither tool, can't be checked; the transfer then says "Not verified" instead of "Verified"
+- Live speed and ETA in the transfer drawer (Ctrl+J)
+- Pause, resume, cancel (removes the partial) and retry per transfer. Disconnecting, or losing the
+  connection, stops that server's transfers, paused ones included, and keeps their partial files
+  so Retry continues where they stopped
 - Concurrent workers (1–16) for folder transfers
 - Optional bandwidth limit (KB/s), applied live; pausing doesn't cause a catch-up burst
 - Recursive folder upload/download, including empty folders
@@ -84,6 +94,10 @@ Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on th
 - Unlock is all-or-nothing, and a damaged vault file is never overwritten
 - Auto-lock after a configurable idle time; change the passphrase at any time
 - Stores passwords, private keys (path or pasted text) and key passphrases
+- Show a saved password, key or key passphrase while editing an entry (the eye button)
+- Copy to sidebar: puts a ZVault server in the sidebar so it connects without the vault
+  passphrase. Sidebar servers are kept without encryption, so the password is then stored in
+  plain text. Pasted key text and key passphrases are not copied
 - Optional auto-reconnect for saved servers when a connection drops
 
 ### Sync Watchers
@@ -91,7 +105,10 @@ Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on th
 - Watch a local directory and push changes to a remote path over SFTP
 - Powered by the `notify` crate (inotify / FSEvents / ReadDirectoryChangesW)
 - Creates, edits, renames and (optionally) deletes, including nested folders
-- 250 ms debounce to coalesce rapid saves; uploads go to a temp file and are renamed into place
+- 250 ms debounce to coalesce rapid saves; uploads go to a temp file and replace the old file the
+  same safe way as manual uploads
+- A file that already exists on the server keeps its permissions (a 0600 `.env` stays 0600)
+  unless permission mirroring is on
 - `.syncignore` and `.gitignore` (gitignore syntax) respected; `.git/` is always ignored
 - Optional permission mirroring, max file size, protected remote paths, dry-run mode
 - Keep-on-disconnect: watchers resume automatically when the server reconnects
@@ -101,10 +118,14 @@ Windows, macOS (Apple Silicon + Intel), and Linux — all builds available on th
 
 Strip privacy-sensitive metadata in-flight on upload, or on-demand via context menu.
 
+If a file can't be cleaned (a damaged JPEG, for example) or is larger than 256 MB, it is not uploaded
+at all. The transfer row, the sync watcher and the activity log say why, so a photo with GPS data
+never goes up while you think it was cleaned.
+
 | Format | Stripped |
 |---|---|
 | JPEG / PNG / WebP / GIF | EXIF, XMP, comments, text chunks — removed losslessly (pixels, ICC colour profile and GIF animation are untouched) |
-| PDF | Author, creator, producer, keywords, XMP metadata |
+| PDF | Document info (author, creator, producer, keywords) and the document-level XMP. Metadata attached to single pages or objects is left in place |
 
 Enable globally in Settings → Security, or trigger per-file from the context menu.
 
@@ -113,7 +134,10 @@ Enable globally in Settings → Security, or trigger per-file from the context m
 - Host keys verified against `~/.ssh/known_hosts`, including hashed (`|1|`) entries,
   wildcards, `@revoked` and per-key-type entries
 - The fingerprint you approve is the one the connection is pinned to
-- Host key policy: ask / accept new / strict — a *changed* key always asks
+- Host key policy: ask / accept new / strict. Accept new saves a first-time key to known_hosts.
+  A *changed* key always asks, and so does a key of a new type from a server you already trust
+- Pylon asks the server for the key types it already has in known_hosts first, so a known
+  server is checked against the key you saved
 - Dropped connections are detected within about a second during activity (≈30 s when idle)
 - No telemetry; no outbound connections beyond what you explicitly initiate
 - Strict Content-Security-Policy; devtools only when `PYLON_DEVTOOLS=1`
@@ -123,7 +147,8 @@ Enable globally in Settings → Security, or trigger per-file from the context m
 
 - Command palette (Ctrl+K)
 - Activity log
-- Seven colour themes
+- Five themes (Dusk, Daylight, Copper, Blackout, High contrast) or Match the system, and a Motion
+  setting (full, reduced, off)
 - Keyboard shortcuts for all major actions (⌘ instead of Ctrl on macOS)
 - Bookmarks for local and remote paths
 
@@ -199,9 +224,12 @@ so the target directory is at the root).
 cargo test -p pylon --no-default-features          # unit tests
 npx tsc --noEmit                                    # frontend type check
 
-# SSH integration tests against a real sshd (skipped unless the variable is set):
+# Tests against a real sshd (skipped unless the variable is set). They cover key auth,
+# host-key negotiation, the safe replace, sync permissions, the checksum check and
+# metadata failures. The key folder needs user_ed25519, user_ed25519_pass (passphrase
+# secret123) and user_rsa_pem, and the server has to run sha256sum.
 # PYLON_TEST_SSH="host:port:user:/dir/with/test/keys"
-PYLON_TEST_SSH=127.0.0.1:2222:$USER:/path/to/keys cargo test -p pylon --no-default-features --test ssh_integration
+PYLON_TEST_SSH=127.0.0.1:2222:$USER:/path/to/keys cargo test -p pylon --no-default-features
 ```
 
 ---
@@ -253,7 +281,7 @@ On macOS use ⌘ wherever Ctrl is listed.
 
 ## Tech Stack
 
-**Frontend:** React 18, TypeScript 5, Vite 5, Tailwind CSS 3 (theme tokens as CSS variables), Zustand, Framer Motion, @xterm/xterm 5, Lucide React, react-resizable-panels; Inter and JetBrains Mono bundled (no font CDN)
+**Frontend:** React 18, TypeScript 5, Vite 5, Tailwind CSS 3 (locked design tokens as CSS variables), Zustand, Framer Motion, GSAP, @xterm/xterm 5, Lucide React, react-resizable-panels; Instrument Sans, Saira and JetBrains Mono bundled (no font CDN)
 
 **Backend (Rust):** tauri 2, ssh2 (vendored OpenSSL), tokio, aes-gcm, argon2, notify, kamadak-exif, lopdf, sha2, hmac/sha1 (hashed known_hosts), ignore, serde, thiserror, tracing
 

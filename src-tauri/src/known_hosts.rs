@@ -11,6 +11,7 @@ use crate::error::{PylonError, PylonResult};
 pub enum HostKeyStatus {
     Known,
     Unknown { fingerprint: String, key_type: String },
+    OtherType { fingerprint: String, key_type: String, known_types: Vec<String> },
     Changed { old_fingerprint: String, new_fingerprint: String, key_type: String },
 }
 
@@ -128,6 +129,7 @@ pub fn check_host_key_in(content: &str, host: &str, port: u16, key_bytes: &[u8])
     let key_type = key_type_from_blob(key_bytes).unwrap_or_else(|| "unknown".into());
     let new_fp = sha256_fingerprint(key_bytes);
     let mut changed_from: Option<String> = None;
+    let mut other_types: Vec<String> = Vec::new();
 
     for line in content.lines() {
         let Some(l) = parse_line(line) else { continue };
@@ -153,15 +155,76 @@ pub fn check_host_key_in(content: &str, host: &str, port: u16, key_bytes: &[u8])
             return HostKeyStatus::Known;
         }
         let stored_type = key_type_from_blob(&stored).unwrap_or_else(|| l.key_type.to_string());
-        if stored_type == key_type && changed_from.is_none() {
-            changed_from = Some(sha256_fingerprint(&stored));
+        if stored_type == key_type {
+            if changed_from.is_none() {
+                changed_from = Some(sha256_fingerprint(&stored));
+            }
+        } else if !other_types.contains(&stored_type) {
+            other_types.push(stored_type);
         }
     }
 
     match changed_from {
         Some(old) => HostKeyStatus::Changed { old_fingerprint: old, new_fingerprint: new_fp, key_type },
+        None if !other_types.is_empty() => HostKeyStatus::OtherType { fingerprint: new_fp, key_type, known_types: other_types },
         None => HostKeyStatus::Unknown { fingerprint: new_fp, key_type },
     }
+}
+
+pub fn known_key_types_in(content: &str, host: &str, port: u16) -> Vec<String> {
+    let mut types: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let Some(l) = parse_line(line) else { continue };
+        if l.marker.is_some() || !patterns_match(l.patterns, host, port) {
+            continue;
+        }
+        let t = B64
+            .decode(l.key_b64)
+            .ok()
+            .and_then(|b| key_type_from_blob(&b))
+            .unwrap_or_else(|| l.key_type.to_string());
+        if !types.contains(&t) {
+            types.push(t);
+        }
+    }
+    types
+}
+
+pub fn known_key_types(host: &str, port: u16) -> Vec<String> {
+    let content = known_hosts_path()
+        .filter(|p| p.exists())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    known_key_types_in(&content, host, port)
+}
+
+fn algorithms_for_key_type(key_type: &str) -> Vec<&str> {
+    match key_type {
+        "ssh-rsa" => vec!["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"],
+        other => vec![other],
+    }
+}
+
+pub fn host_key_algorithm_order(prefer: &[String], supported: &[&str]) -> String {
+    let mut order: Vec<&str> = Vec::new();
+    for t in prefer {
+        for alg in algorithms_for_key_type(t) {
+            if let Some(s) = supported.iter().find(|s| **s == alg) {
+                if !order.contains(s) {
+                    order.push(s);
+                }
+            }
+        }
+    }
+    if order.is_empty() {
+        return String::new();
+    }
+    for s in supported {
+        if !order.contains(s) {
+            order.push(s);
+        }
+    }
+    order.join(",")
 }
 
 pub fn check_host_key(host: &str, port: u16, key_bytes: &[u8]) -> PylonResult<HostKeyStatus> {
@@ -259,15 +322,51 @@ mod tests {
     }
 
     #[test]
-    fn different_key_type_is_unknown_not_changed() {
+    fn different_key_type_is_reported_not_treated_as_new() {
         let rsa = blob("ssh-rsa", b"rsa");
         let ed = blob("ssh-ed25519", b"ed");
         let line = format!("host ssh-rsa {}\n", B64.encode(&rsa));
-        assert!(matches!(check_host_key_in(&line, "host", 22, &ed), HostKeyStatus::Unknown { .. }));
+        match check_host_key_in(&line, "host", 22, &ed) {
+            HostKeyStatus::OtherType { key_type, known_types, .. } => {
+                assert_eq!(key_type, "ssh-ed25519");
+                assert_eq!(known_types, vec!["ssh-rsa".to_string()]);
+            }
+            other => panic!("expected OtherType, got {other:?}"),
+        }
+        assert!(matches!(check_host_key_in(&line, "elsewhere", 22, &ed), HostKeyStatus::Unknown { .. }));
         let ed2 = blob("ssh-ed25519", b"ed2");
         let line2 = format!("host ssh-rsa {}\nhost ssh-ed25519 {}\n", B64.encode(&rsa), B64.encode(&ed));
         assert!(matches!(check_host_key_in(&line2, "host", 22, &ed2), HostKeyStatus::Changed { .. }));
         assert!(matches!(check_host_key_in(&line2, "host", 22, &ed), HostKeyStatus::Known));
+    }
+
+    #[test]
+    fn known_types_follow_host_patterns() {
+        let rsa = blob("ssh-rsa", b"rsa");
+        let ec = blob("ecdsa-sha2-nistp256", b"ec");
+        let ed = blob("ssh-ed25519", b"ed");
+        let content = format!(
+            "host ssh-ed25519 {}\n[host]:2222 ecdsa-sha2-nistp256 {}\nhost ssh-rsa {}\n@revoked host ssh-ed25519 {}\nother ssh-ed25519 {}\n",
+            B64.encode(&ed), B64.encode(&ec), B64.encode(&rsa), B64.encode(&ed), B64.encode(&ed)
+        );
+        assert_eq!(known_key_types_in(&content, "host", 22), vec!["ssh-ed25519".to_string(), "ssh-rsa".to_string()]);
+        assert_eq!(known_key_types_in(&content, "host", 2222), vec!["ecdsa-sha2-nistp256".to_string()]);
+        assert!(known_key_types_in(&content, "nobody", 22).is_empty());
+    }
+
+    #[test]
+    fn known_key_types_go_first_in_negotiation() {
+        let supported = ["ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ssh-ed25519", "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"];
+        assert_eq!(
+            host_key_algorithm_order(&["ssh-ed25519".into()], &supported),
+            "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        );
+        assert_eq!(
+            host_key_algorithm_order(&["ssh-rsa".into(), "ecdsa-sha2-nistp384".into()], &supported),
+            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ecdsa-sha2-nistp384,ecdsa-sha2-nistp256,ssh-ed25519"
+        );
+        assert_eq!(host_key_algorithm_order(&["ssh-dss".into()], &supported), "");
+        assert_eq!(host_key_algorithm_order(&[], &supported), "");
     }
 
     #[test]

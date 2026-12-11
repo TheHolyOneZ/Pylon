@@ -96,7 +96,9 @@ export const useTransferStore = create<TransferStore>((set, get) => {
         const verified = c.sha256_remote ? c.verified : null;
         set((s) => ({
           transfers: s.transfers.map((t) =>
-            t.id === c.transfer_id ? { ...t, sha256_local: c.sha256_local, sha256_remote: c.sha256_remote, checksum_verified: verified } : t,
+            t.id === c.transfer_id
+              ? { ...t, sha256_local: c.sha256_local, sha256_remote: c.sha256_remote, checksum_verified: verified, checksum_note: c.note ?? null }
+              : t,
           ),
         }));
         const rec = get().transfers.find((t) => t.id === c.transfer_id);
@@ -132,7 +134,7 @@ export const useTransferStore = create<TransferStore>((set, get) => {
       if (!t) return;
       const sid = useConnectionStore.getState().resolveSessionId(t.session_id);
       if (!useConnectionStore.getState().connections.some((c) => c.id === sid)) {
-        throw new Error("That server is no longer connected — reconnect, then retry.");
+        throw new Error("That server is no longer connected. Reconnect, then retry.");
       }
       set((s) => ({ transfers: s.transfers.filter((x) => x.id !== id) }));
       if (t.direction === "upload") await api.uploadFile(sid, t.local_path, t.remote_path, t.strip_metadata);

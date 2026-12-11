@@ -6,7 +6,7 @@ use crate::{
     fs_watcher::WatcherRegistry,
     session::{self, ConnectOutcome, ConnectionInfo, SessionRegistry},
     ssh::AuthParams,
-    vault::{self, AuthType, Credential},
+    vault::{self, AuthType, Credential, CredentialSecret},
     vault_manager::{VaultManager, VaultProfile},
     watcher_store::SuspendedWatcherRegistry,
 };
@@ -151,6 +151,11 @@ pub async fn vault_get_credential(app: AppHandle, id: String) -> Result<Credenti
 }
 
 #[tauri::command]
+pub async fn vault_credential_secret(app: AppHandle, id: String) -> Result<CredentialSecret, PylonError> {
+    app.state::<VaultManager>().get_credential_with_secret(&id).map(|c| c.secret())
+}
+
+#[tauri::command]
 pub async fn vault_list_credentials(app: AppHandle) -> Result<Vec<Credential>, PylonError> {
     app.state::<VaultManager>().list_credentials()
 }
@@ -167,13 +172,13 @@ fn auth_for(cred: &Credential) -> Result<AuthParams, PylonError> {
     let (password, private_key) = match cred.auth_type {
         AuthType::Password => {
             if cred.password.is_none() {
-                return Err(PylonError::Ssh(format!("\"{}\" has no saved password — edit it in ZVault", cred.label)));
+                return Err(PylonError::Ssh(format!("\"{}\" has no saved password. Edit it in ZVault.", cred.label)));
             }
             (cred.password.clone(), None)
         }
         AuthType::PrivateKey => {
             if cred.private_key.is_none() {
-                return Err(PylonError::Ssh(format!("\"{}\" has no saved key — edit it in ZVault", cred.label)));
+                return Err(PylonError::Ssh(format!("\"{}\" has no saved key. Edit it in ZVault.", cred.label)));
             }
             (None, cred.private_key.clone())
         }
@@ -187,6 +192,7 @@ fn auth_for(cred: &Credential) -> Result<AuthParams, PylonError> {
         private_key,
         key_passphrase: cred.key_passphrase.clone(),
         expected_fingerprint: None,
+        expected_key_type: None,
     })
 }
 
@@ -209,7 +215,11 @@ pub async fn vault_connect(app: AppHandle, credential_id: String) -> Result<serd
         Ok(match vault_establish(&app, &credential_id, None)? {
             ConnectOutcome::Connected(info) => serde_json::json!({ "status": "connected", "info": info }),
             ConnectOutcome::NeedsHostKey(v) => {
-                let status = if v.status == "changed" { "host_key_changed" } else { "host_key_unknown" };
+                let status = match v.status.as_str() {
+                    "changed" => "host_key_changed",
+                    "other_type" => "host_key_other_type",
+                    _ => "host_key_unknown",
+                };
                 serde_json::json!({ "status": status, "verification": v })
             }
         })

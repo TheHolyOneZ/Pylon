@@ -1,10 +1,11 @@
 import { useEffect, useRef } from "react";
-import { ArrowLeft, ArrowRight, ArrowUp, Eye, EyeOff, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Eye, EyeOff, HardDrive, RefreshCw, Server } from "lucide-react";
 import type { TypeFilter } from "./PaneSearchBar";
 import type { Row } from "./FileList";
 import { useFileStore, Pane } from "../../stores/fileStore";
-import { IconButton } from "../ui/primitives";
+import { EmptyState, IconButton } from "../ui/primitives";
 import { isMod, modKey } from "../../lib/path";
+import { matchShortcut } from "../../lib/shortcuts";
 
 const EXT: Record<Exclude<TypeFilter, "all" | "folders">, Set<string>> = {
   code: new Set("ts tsx js jsx mjs cjs rs py go sh bash zsh fish php html htm css scss c cpp h hpp java rb swift kt dart lua r sql toml yaml yml json xml ini conf env vue svelte".split(" ")),
@@ -63,16 +64,16 @@ export function usePaneKeyboard(pane: Pane, h: PaneKeyHandlers) {
       };
       const mod = isMod(e);
 
-      if (mod && e.key.toLowerCase() === "a") {
+      if (matchShortcut("selectAll", e)) {
         e.preventDefault();
         pane === "local" ? fs.selectAllLocal() : fs.selectAllRemote();
         return;
       }
-      if ((mod && e.key.toLowerCase() === "f") || (e.key === "/" && !mod)) { e.preventDefault(); ref.current.onFocusFilter(); return; }
-      if (mod && e.key.toLowerCase() === "l") { e.preventDefault(); ref.current.onEditPath(); return; }
-      if (e.key === "F5" || (mod && e.key.toLowerCase() === "r")) { e.preventDefault(); ref.current.onRefresh(); return; }
-      if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); ref.current.onNewFolder?.(); return; }
-      if (mod && e.key === "Enter") { e.preventDefault(); ref.current.onTransfer?.(); return; }
+      if (matchShortcut("filter", e)) { e.preventDefault(); ref.current.onFocusFilter(); return; }
+      if (matchShortcut("editPath", e)) { e.preventDefault(); ref.current.onEditPath(); return; }
+      if (matchShortcut("refresh", e)) { e.preventDefault(); ref.current.onRefresh(); return; }
+      if (matchShortcut("newFolder", e)) { e.preventDefault(); ref.current.onNewFolder?.(); return; }
+      if (matchShortcut("transferSelection", e)) { e.preventDefault(); ref.current.onTransfer?.(); return; }
 
       switch (e.key) {
         case "ArrowDown": e.preventDefault(); move(idx < 0 ? 0 : idx + 1, e.shiftKey); return;
@@ -112,12 +113,10 @@ export function usePaneKeyboard(pane: Pane, h: PaneKeyHandlers) {
 }
 
 export function PaneHeader({
-  pane, label, icon, accentClass, canBack, canForward, onBack, onForward, onUp, onRefresh, refreshing, children, actions,
+  pane, label, canBack, canForward, onBack, onForward, onUp, onRefresh, refreshing, children, actions,
 }: {
   pane: Pane;
   label: string;
-  icon: React.ReactNode;
-  accentClass: string;
   canBack: boolean;
   canForward: boolean;
   onBack: () => void;
@@ -128,14 +127,19 @@ export function PaneHeader({
   children: React.ReactNode;
   actions?: React.ReactNode;
 }) {
-  const { showHidden, toggleHidden, activePane } = useFileStore();
+  const { showHidden, toggleHidden, activePane, setActivePane } = useFileStore();
   const active = activePane === pane;
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-void-600 bg-void-900 px-2">
-      <div className={`mr-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-semibold ${active ? accentClass : "text-slate-500"}`} title={`${label} — Tab switches panes`}>
-        {icon}
-        <span>{label}</span>
-      </div>
+    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-line-1 bg-ground px-2">
+      <button
+        type="button"
+        onClick={() => setActivePane(pane)}
+        className={`mr-1 flex min-w-0 max-w-[40%] shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-1 text-xs font-semibold transition-colors duration-ui ${active ? "text-fg" : "text-fg-3 hover:text-fg-2"}`}
+        title={`${label}. Tab switches panes`}
+      >
+        {pane === "local" ? <HardDrive size={14} className={active ? "text-accent-text" : ""} /> : <Server size={14} className={active ? "text-accent-text" : ""} />}
+        <span className="truncate">{label}</span>
+      </button>
       <IconButton onClick={onBack} disabled={!canBack} title="Back"><ArrowLeft size={14} /></IconButton>
       <IconButton onClick={onForward} disabled={!canForward} title="Forward"><ArrowRight size={14} /></IconButton>
       <IconButton onClick={onUp} title="Parent folder (Backspace)"><ArrowUp size={14} /></IconButton>
@@ -151,21 +155,12 @@ export function PaneHeader({
   );
 }
 
-export function EmptyState({ icon, title, hint, action }: { icon: React.ReactNode; title: string; hint?: React.ReactNode; action?: React.ReactNode }) {
-  return (
-    <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
-      <div className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl border border-void-600 bg-void-800 text-slate-500">{icon}</div>
-      <p className="text-[13px] text-slate-300">{title}</p>
-      {hint && <p className="max-w-[300px] text-xs leading-relaxed text-slate-500">{hint}</p>}
-      {action && <div className="mt-2">{action}</div>}
-    </div>
-  );
-}
+export { EmptyState };
 
 export function LoadingBar() {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden">
-      <div className="h-full w-1/3 animate-indeterminate bg-pylon-cyan/80" />
+    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-px overflow-hidden">
+      <div className="h-full w-1/3 animate-indeterminate bg-accent" />
     </div>
   );
 }

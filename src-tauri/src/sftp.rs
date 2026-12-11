@@ -8,8 +8,10 @@ use ssh2::{FileStat, Sftp};
 
 use crate::{
     error::{PylonError, PylonResult},
-    ssh::{is_not_found, sftp_error, SshConn},
+    ssh::{is_not_found, sftp_error, AtomicRename, SshConn},
 };
+
+pub const BACKUP_SUFFIX: &str = ".pylon-bak";
 
 pub const CHUNK_SIZE: usize = 256 * 1024;
 
@@ -39,6 +41,56 @@ pub fn parent(path: &str) -> Option<String> {
     let p = path.trim_end_matches('/');
     let idx = p.rfind('/')?;
     Some(if idx == 0 { "/".to_string() } else { p[..idx].to_string() })
+}
+
+pub fn backup_path(dst: &str) -> String {
+    let name = dst.trim_end_matches('/').rsplit('/').next().unwrap_or("file");
+    let dir = parent(dst).unwrap_or_else(|| "/".into());
+    join(&dir, &format!(".{name}{BACKUP_SUFFIX}"))
+}
+
+fn missing(sftp: &Sftp, path: &str) -> bool {
+    matches!(sftp.lstat(Path::new(path)), Err(e) if is_not_found(&e))
+}
+
+pub fn restore_interrupted_replace(sftp: &Sftp, dst: &str) -> bool {
+    let bak = backup_path(dst);
+    if missing(sftp, dst) && !missing(sftp, &bak) {
+        return sftp.rename(Path::new(&bak), Path::new(dst), None).is_ok();
+    }
+    false
+}
+
+pub fn swap_with_backup(sftp: &Sftp, tmp: &str, dst: &str) -> PylonResult<()> {
+    let bak = backup_path(dst);
+    match sftp.unlink(Path::new(&bak)) {
+        Ok(()) => {}
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(sftp_error(&format!("remove {bak}"), &e)),
+    }
+    match sftp.rename(Path::new(dst), Path::new(&bak), None) {
+        Ok(()) => {}
+        Err(e) if is_not_found(&e) => {
+            return sftp.rename(Path::new(tmp), Path::new(dst), None).map_err(|e| sftp_error(&format!("rename into {dst}"), &e));
+        }
+        Err(e) => return Err(sftp_error(&format!("replace {dst}"), &e)),
+    }
+    if let Err(e) = sftp.rename(Path::new(tmp), Path::new(dst), None) {
+        let _ = sftp.rename(Path::new(&bak), Path::new(dst), None);
+        return Err(sftp_error(&format!("rename into {dst}"), &e));
+    }
+    let _ = sftp.unlink(Path::new(&bak));
+    Ok(())
+}
+
+pub fn replace_file(conn: &SshConn, sftp: &Sftp, tmp: &str, dst: &str, dst_exists: bool) -> PylonResult<()> {
+    if !dst_exists {
+        return sftp.rename(Path::new(tmp), Path::new(dst), None).map_err(|e| sftp_error(&format!("rename into {dst}"), &e));
+    }
+    match conn.posix_rename(tmp, dst)? {
+        AtomicRename::Done => Ok(()),
+        AtomicRename::Unsupported => swap_with_backup(sftp, tmp, dst),
+    }
 }
 
 fn entry_from(sftp: &Sftp, full_path: String, name: String, stat: &FileStat) -> RemoteEntry {
@@ -110,7 +162,7 @@ pub fn rename(conn: &SshConn, from: &str, to: &str) -> PylonResult<()> {
     if exists(conn, to)? {
         return Err(PylonError::AlreadyExists(format!("{to} already exists")));
     }
-    conn.sftp_op(|| format!("rename {from} → {to}"), |sftp| sftp.rename(Path::new(from), Path::new(to), None))
+    conn.sftp_op(|| format!("rename {from} to {to}"), |sftp| sftp.rename(Path::new(from), Path::new(to), None))
 }
 
 pub fn delete_file(conn: &SshConn, path: &str) -> PylonResult<()> {

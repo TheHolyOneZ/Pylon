@@ -9,6 +9,7 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useFileStore } from "../../stores/fileStore";
 import { useServerStore } from "../../stores/serverStore";
 import { modKey } from "../../lib/path";
+import { shortcutHint } from "../../lib/shortcuts";
 import { openTerminalTab } from "../terminal/TerminalPane";
 import { toast } from "../../stores/toastStore";
 import { errMsg } from "../../lib/format";
@@ -47,7 +48,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const actions = useMemo<Action[]>(() => {
     const a: Action[] = [
-      { id: "connect", label: "New connection…", shortcut: `${mod}+N`, group: "Connections", icon: <Plug size={14} />, run: () => ui.setConnectModal(true) },
+      { id: "connect", label: "New connection…", shortcut: shortcutHint("connect"), group: "Connections", icon: <Plug size={14} />, run: () => ui.setConnectModal(true) },
       { id: "vault", label: "Open ZVault", group: "Connections", icon: <KeyRound size={14} />, run: () => ui.setVaultModal(true) },
     ];
     if (vaultUnlocked) a.push({ id: "lock", label: "Lock ZVault", group: "Connections", icon: <Lock size={14} />, run: () => lockVault() });
@@ -55,26 +56,26 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       if (c.id !== activeSessionId) a.push({ id: `sw-${c.id}`, label: `Switch to ${c.label}`, hint: `${c.username}@${c.host}`, group: "Sessions", icon: <Server size={14} />, run: () => setActiveSession(c.id) });
     }
     if (activeSessionId) {
-      a.push({ id: "term", label: "New terminal", shortcut: `${mod}+Shift+T`, group: "Sessions", icon: <SquareTerminal size={14} />, run: () => { ui.setActiveTab("terminal"); openTerminalTab(activeSessionId); } });
-      a.push({ id: "dc", label: "Disconnect current session", shortcut: `${mod}+Shift+D`, group: "Sessions", icon: <Unplug size={14} />, run: () => disconnectFromServer(activeSessionId) });
+      a.push({ id: "term", label: "New terminal", shortcut: shortcutHint("newTerminal"), group: "Sessions", icon: <SquareTerminal size={14} />, run: () => { ui.setActiveTab("terminal"); openTerminalTab(activeSessionId); } });
+      a.push({ id: "dc", label: "Disconnect current session", shortcut: shortcutHint("disconnect"), group: "Sessions", icon: <Unplug size={14} />, run: () => disconnectFromServer(activeSessionId) });
     }
     for (const s of servers) {
       a.push({ id: `srv-${s.id}`, label: `Connect to ${s.label}`, hint: `${s.username}@${s.host}`, group: "Saved servers", icon: <Server size={14} />, run: () => ui.setConnectModal(true, s) });
     }
     for (const c of credentials) {
       a.push({
-        id: `cred-${c.id}`, label: `Connect to ${c.label}`, hint: `ZVault · ${c.username}@${c.host}`, group: "Saved servers", icon: <KeyRound size={14} />,
+        id: `cred-${c.id}`, label: `Connect to ${c.label}`, hint: `${c.username}@${c.host} in ZVault`, group: "Saved servers", icon: <KeyRound size={14} />,
         run: () => connectVault(c.id).then((r) => { if (r.kind === "host_key") ui.setVaultModal(true); }).catch((e) => toast.error(`Couldn't connect to ${c.label}`, errMsg(e))),
       });
     }
     a.push(
-      { id: "files", label: "Go to Files", group: "Navigate", icon: <FolderTree size={14} />, run: () => ui.setActiveTab("files") },
-      { id: "terminal", label: "Go to Terminal", group: "Navigate", icon: <SquareTerminal size={14} />, run: () => ui.setActiveTab("terminal") },
-      { id: "sync", label: "Go to Sync", group: "Navigate", icon: <RefreshCw size={14} />, run: () => ui.setActiveTab("sync") },
-      { id: "transfers", label: "Go to Transfers", group: "Navigate", icon: <ArrowLeftRight size={14} />, run: () => ui.setActiveTab("transfers") },
-      { id: "settings", label: "Settings", shortcut: `${mod}+,`, group: "Navigate", icon: <Settings size={14} />, run: () => ui.setActiveTab("settings") },
-      { id: "drawer", label: "Show transfer queue", shortcut: `${mod}+J`, group: "Files", icon: <ArrowLeftRight size={14} />, run: () => ui.setTransferDrawer(true) },
-      { id: "refresh", label: "Refresh both panes", shortcut: "F5", group: "Files", icon: <RefreshCw size={14} />, run: () => { fs.refreshLocal(); if (activeSessionId) fs.refreshRemote(activeSessionId); } },
+      { id: "files", label: "Go to Files", shortcut: shortcutHint("tab1"), group: "Navigate", icon: <FolderTree size={14} />, run: () => ui.setActiveTab("files") },
+      { id: "terminal", label: "Go to Terminal", shortcut: shortcutHint("tab2"), group: "Navigate", icon: <SquareTerminal size={14} />, run: () => ui.setActiveTab("terminal") },
+      { id: "sync", label: "Go to Sync", shortcut: shortcutHint("tab3"), group: "Navigate", icon: <RefreshCw size={14} />, run: () => ui.setActiveTab("sync") },
+      { id: "transfers", label: "Go to Transfers", shortcut: shortcutHint("tab4"), group: "Navigate", icon: <ArrowLeftRight size={14} />, run: () => ui.setActiveTab("transfers") },
+      { id: "settings", label: "Settings", shortcut: shortcutHint("settings"), group: "Navigate", icon: <Settings size={14} />, run: () => ui.setActiveTab("settings") },
+      { id: "drawer", label: "Show transfer queue", shortcut: shortcutHint("drawer"), group: "Files", icon: <ArrowLeftRight size={14} />, run: () => ui.setTransferDrawer(true) },
+      { id: "refresh", label: "Refresh both panes", shortcut: shortcutHint("refresh"), group: "Files", icon: <RefreshCw size={14} />, run: () => { fs.refreshLocal(); if (activeSessionId) fs.refreshRemote(activeSessionId); } },
       { id: "hidden", label: fs.showHidden ? "Hide hidden files" : "Show hidden files", group: "Files", icon: <Eye size={14} />, run: () => fs.toggleHidden() },
     );
     return a;
@@ -111,7 +112,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.1 }}
-          className="fixed inset-0 z-[300] flex justify-center bg-black/45 pt-[12vh]"
+          className="fixed inset-0 z-[300] flex justify-center bg-scrim pt-[12vh]"
           onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
           <motion.div
@@ -119,11 +120,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.12 }}
-            className="flex h-fit max-h-[60vh] w-[560px] max-w-[92vw] flex-col overflow-hidden rounded-xl bg-void-800 shadow-modal"
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            aria-label="Command palette"
+            className="flex h-fit max-h-[60vh] w-[600px] max-w-[92vw] flex-col overflow-hidden rounded-lg bg-raised shadow-lift"
           >
-            <div className="flex items-center gap-2.5 border-b border-void-600 px-4">
-              <Search size={15} className="text-slate-500" />
+            <div className="flex items-center gap-2.5 border-b border-line-1 px-4">
+              <Search size={15} className="text-fg-3" />
               <input
                 ref={input}
                 value={query}
@@ -134,31 +136,31 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                   if (e.key === "ArrowUp") { e.preventDefault(); setSel((i) => Math.max(i - 1, 0)); }
                   if (e.key === "Enter" && filtered[sel]) { e.preventDefault(); run(filtered[sel]); }
                 }}
-                placeholder="Type a command or server name…"
+                placeholder="Search commands and servers, like staging or terminal"
                 spellCheck={false}
-                className="h-12 flex-1 bg-transparent text-[14px] text-slate-100 outline-none"
+                className="h-12 flex-1 bg-transparent text-md text-fg outline-none"
               />
               <span className="kbd">Esc</span>
             </div>
             <div ref={list} className="min-h-0 overflow-y-auto p-1.5">
-              {filtered.length === 0 && <p className="px-3 py-6 text-center text-xs text-slate-500">No matching commands</p>}
+              {filtered.length === 0 && <p className="px-3 py-6 text-center text-xs text-fg-3">Nothing matches “{query}”. Try a server name or an action like disconnect.</p>}
               {filtered.map((a, i) => {
                 const header = !q && a.group !== lastGroup ? a.group : null;
                 lastGroup = a.group;
                 return (
                   <div key={a.id}>
-                    {header && <div className="px-2.5 pb-1 pt-2.5 text-[11px] font-medium text-slate-500">{header}</div>}
+                    {header && <div className="px-2.5 pb-1 pt-2.5 text-2xs font-semibold text-fg-3">{header}</div>}
                     <button
                       data-idx={i}
                       onMouseMove={() => setSel(i)}
                       onClick={() => run(a)}
-                      className={`flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-left text-[13px] ${i === sel ? "bg-void-600 text-slate-50" : "text-slate-300"}`}
+                      className={`flex h-9 w-full items-center gap-3 rounded-sm px-2.5 text-left text-sm ${i === sel ? "bg-hover text-fg" : "text-fg-2"}`}
                     >
-                      <span className="text-slate-400">{a.icon}</span>
+                      <span className={i === sel ? "text-accent-text" : "text-fg-3"}>{a.icon}</span>
                       <span className="truncate">{a.label}</span>
-                      {a.hint && <span className="truncate text-xs text-slate-500">{a.hint}</span>}
+                      {a.hint && <span className="truncate font-mono text-2xs text-fg-3">{a.hint}</span>}
                       <span className="flex-1" />
-                      {a.shortcut && <span className="shrink-0 text-[11px] text-slate-500">{a.shortcut}</span>}
+                      {a.shortcut && <span className="kbd shrink-0">{a.shortcut}</span>}
                     </button>
                   </div>
                 );

@@ -68,7 +68,7 @@ function Highlight({ name, query }: { name: string; query?: string }) {
   return (
     <>
       {parts[0]}
-      <mark className="rounded-[2px] bg-pylon-amber/25 text-slate-50">{parts[1]}</mark>
+      <mark className="rounded-[2px] bg-warn/25 text-fg">{parts[1]}</mark>
       {parts[2]}
     </>
   );
@@ -109,13 +109,13 @@ const RowView = memo(function RowView({
       data-row
       data-drop-dir={row.is_dir ? row.path : undefined}
       style={{ top, height: ROW_HEIGHT }}
-      className={`absolute left-0 right-0 flex items-center gap-2 px-3 text-[13px] ${
+      className={`absolute left-1 right-1 flex items-center gap-2 rounded-xs px-2 text-sm ${
         dropTarget
-          ? "bg-pylon-cyan/20 ring-1 ring-inset ring-pylon-cyan/60"
+          ? "bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent-line)]"
           : selected
-            ? paneActive ? "bg-pylon-cyan/15 text-slate-50" : "bg-void-600/70 text-slate-100"
-            : index % 2 ? "bg-void-950/20 hover:bg-void-700/60" : "hover:bg-void-700/60"
-      } ${isCursor && paneActive ? "shadow-[inset_2px_0_0_rgb(var(--accent))]" : ""}`}
+            ? paneActive ? "bg-accent-soft text-fg" : "bg-hover text-fg"
+            : "hover:bg-hover"
+      } ${isCursor && paneActive && !dropTarget ? "shadow-[inset_0_0_0_1px_var(--accent-line)]" : ""}`}
       onPointerDown={(e) => {
         if (e.button !== 0 || renaming) return;
         const ctrl = e.ctrlKey || e.metaKey;
@@ -148,17 +148,17 @@ const RowView = memo(function RowView({
             if (e.key === "Escape") onRenameCancel();
           }}
           spellCheck={false}
-          className="h-[22px] min-w-0 flex-1 rounded border border-pylon-cyan/60 bg-void-950 px-1.5 text-[13px] text-slate-50 outline-none"
+          className="h-[22px] min-w-0 flex-1 rounded-xs bg-sunken px-1.5 text-sm text-fg shadow-[inset_0_0_0_1px_var(--accent-line),0_0_0_3px_var(--accent-soft)] outline-none"
         />
       ) : (
-        <span className={`min-w-0 flex-1 truncate ${row.is_dir ? "text-slate-100" : "text-slate-300"} ${row.hidden ? "opacity-60" : ""}`}>
+        <span className={`min-w-0 flex-1 truncate ${row.is_dir ? "text-fg" : "text-fg-2"} ${row.hidden ? "opacity-60" : ""}`}>
           <Highlight name={row.name} query={filterQuery} />
-          {row.is_symlink && row.symlink_target && <span className="ml-1.5 text-xs text-slate-500">→ {row.symlink_target}</span>}
+          {row.is_symlink && row.symlink_target && <span className="ml-1.5 text-xs text-fg-3">→ {row.symlink_target}</span>}
         </span>
       )}
-      {cols.size && <span className="tabular w-[72px] shrink-0 text-right text-xs text-slate-500">{row.is_dir ? "—" : row.size != null ? formatBytes(row.size) : ""}</span>}
-      {cols.modified && <span className="tabular w-[118px] shrink-0 text-right text-xs text-slate-500">{formatShortDate(row.modified)}</span>}
-      {cols.perms && <span className="w-[84px] shrink-0 text-right font-mono text-[11px] text-slate-500">{formatPermissions(row.permissions ?? null)}</span>}
+      {cols.size && <span className="tabular w-[72px] shrink-0 text-right text-xs text-fg-3">{row.is_dir ? "—" : row.size != null ? formatBytes(row.size) : ""}</span>}
+      {cols.modified && <span className="tabular w-[118px] shrink-0 text-right text-xs text-fg-3">{formatShortDate(row.modified)}</span>}
+      {cols.perms && <span className="tabular w-[84px] shrink-0 text-right font-mono text-2xs text-fg-3">{formatPermissions(row.permissions ?? null)}</span>}
     </div>
   );
 });
@@ -169,7 +169,7 @@ function HeaderCell({ label, field, sort, onSort, className }: { label: string; 
     <button
       disabled={!field}
       onClick={() => field && onSort(field)}
-      className={`flex items-center gap-1 text-[11px] font-medium ${className} ${active ? "text-slate-200" : "text-slate-500 hover:text-slate-300"}`}
+      className={`flex items-center gap-1 text-2xs font-medium transition-colors duration-ui ${className} ${active ? "text-fg" : "text-fg-3 hover:text-fg-2"}`}
     >
       {label}
       {active && (sort.dir === "asc" ? <ChevronUp size={11} /> : <ChevronDown size={11} />)}
@@ -223,7 +223,7 @@ export function FileList(props: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-2 border-b border-void-600 px-3">
+      <div className="flex h-7 shrink-0 items-center gap-2 border-b border-line-1 px-3">
         <span className="w-4 shrink-0" />
         <HeaderCell label="Name" field="name" sort={sort} onSort={onSort} className="min-w-0 flex-1" />
         {cols.size && <HeaderCell label="Size" field="size" sort={sort} onSort={onSort} className="w-[72px] shrink-0 justify-end" />}
@@ -234,7 +234,7 @@ export function FileList(props: Props) {
         ref={scroller}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         onContextMenu={(e) => { e.preventDefault(); props.onContextMenu(e, null); }}
-        className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${dropOnPane ? "bg-pylon-cyan/[0.05] ring-1 ring-inset ring-pylon-cyan/40" : ""}`}
+        className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${dropOnPane ? "bg-accent/[0.05] shadow-[inset_0_0_0_1px_var(--accent-line)]" : ""}`}
       >
         <div ref={prefixRef}>{prefix}</div>
         {rows.length === 0 ? (

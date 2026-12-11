@@ -8,13 +8,14 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 use crate::{
     error::{PylonError, PylonResult},
     known_hosts::{self, HostKeyStatus},
     ssh::{self, AuthParams, SshConn},
+    transfer::TransferRegistry,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +52,8 @@ pub struct HostKeyVerification {
     pub key_type: String,
     pub host: String,
     pub port: u16,
+    #[serde(default)]
+    pub known_types: Vec<String>,
 }
 
 pub struct LiveSession {
@@ -147,7 +150,8 @@ pub fn establish(
 ) -> PylonResult<ConnectOutcome> {
     auth.host = auth.host.trim().to_string();
     auth.username = auth.username.trim().to_string();
-    let (sess, key) = ssh::handshake(&auth.host, auth.port)?;
+    let known_types = known_hosts::known_key_types(&auth.host, auth.port);
+    let (sess, key) = ssh::handshake(&auth.host, auth.port, &known_types)?;
 
     match accept {
         Some((fp, permanent)) => {
@@ -171,7 +175,21 @@ pub fn establish(
                     key_type,
                     host: auth.host.clone(),
                     port: auth.port,
+                    known_types: Vec::new(),
                 }));
+            }
+            HostKeyStatus::OtherType { fingerprint, key_type, known_types } => {
+                let v = HostKeyVerification {
+                    status: "other_type".into(),
+                    fingerprint,
+                    old_fingerprint: None,
+                    key_type,
+                    host: auth.host.clone(),
+                    port: auth.port,
+                    known_types,
+                };
+                let _ = app.emit("ssh://host-key-other-type", &v);
+                return Ok(ConnectOutcome::NeedsHostKey(v));
             }
             HostKeyStatus::Changed { old_fingerprint, new_fingerprint, key_type } => {
                 let v = HostKeyVerification {
@@ -181,6 +199,7 @@ pub fn establish(
                     key_type,
                     host: auth.host.clone(),
                     port: auth.port,
+                    known_types: Vec::new(),
                 };
                 let _ = app.emit("ssh://host-key-changed", &v);
                 return Ok(ConnectOutcome::NeedsHostKey(v));
@@ -190,6 +209,7 @@ pub fn establish(
 
     ssh::authenticate(&sess, &auth)?;
     auth.expected_fingerprint = Some(key.fingerprint.clone());
+    auth.expected_key_type = Some(key.key_type.clone());
 
     let conn = SshConn::new(sess);
     let home_dir = conn
@@ -256,6 +276,7 @@ fn spawn_keepalive(
             }
             if lost && !cancel.load(Ordering::Relaxed) {
                 registry.set_state(&session_id, ConnectionState::Error("connection lost".into()));
+                app.state::<TransferRegistry>().abort_session(&session_id, crate::transfer::ABORT_LOST);
                 let _ = app.emit("ssh://session-died", serde_json::json!({ "session_id": &session_id }));
                 break;
             }

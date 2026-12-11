@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence } from "framer-motion";
-import { ClipboardCopy, ClipboardPaste, Eraser, Minus, Plus, RotateCcw, Terminal as TermIcon, X, Zap } from "lucide-react";
+import { ClipboardCopy, ClipboardPaste, Eraser, Minus, Plus, RotateCcw, Terminal as TermIcon, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSnippets } from "./useSnippets";
+import { SWATCH_CLASS, toSwatch } from "../../lib/swatches";
+import { shortcutHint } from "../../lib/shortcuts";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useActivityStore } from "../../stores/activityStore";
 import { useTerminalStore, TermTab } from "../../stores/terminalStore";
@@ -16,7 +18,7 @@ import {
   ensureTerminalListeners, focusTerminal, initialSize, pasteInto, sendToTerminal,
 } from "../../lib/terminalManager";
 import { ContextMenu, ContextMenuEntry } from "../files/ContextMenu";
-import { IconButton } from "../ui/primitives";
+import { Button, EmptyState, IconButton } from "../ui/primitives";
 import { toast } from "../../stores/toastStore";
 
 export async function openTerminalTab(sessionId: string) {
@@ -60,6 +62,15 @@ export function TerminalPane() {
   const [renameVal, setRenameVal] = useState("");
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [opening, setOpening] = useState(false);
+  const emptyBox = useRef<HTMLDivElement>(null);
+  const [short, setShort] = useState(false);
+  useEffect(() => {
+    const el = emptyBox.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setShort(e.contentRect.height < 230));
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   const session = connections.find((c) => c.id === activeSessionId);
   const visibleTabs = tabs.filter((t) => t.sessionId === activeSessionId);
@@ -112,8 +123,8 @@ export function TerminalPane() {
     : [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-void-900">
-      {(activeSessionId || visibleTabs.length > 0) && <div className="flex h-9 shrink-0 items-center gap-1 border-b border-void-600 bg-void-900 px-1.5">
+    <div className="flex h-full min-h-0 flex-col bg-ground">
+      {(activeSessionId || visibleTabs.length > 0) && <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line-1 bg-ground px-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {visibleTabs.map((tab) => {
             const active = tab.id === activeTabId;
@@ -124,12 +135,12 @@ export function TerminalPane() {
                 onMouseDown={() => setActiveTab(tab.id)}
                 onDoubleClick={() => { setRenameVal(tab.label); setRenamingTab(tab.id); }}
                 onAuxClick={(e) => { if (e.button === 1) closeTerminalTab(tab); }}
-                className={`group flex h-7 shrink-0 items-center gap-2 rounded-md pl-2.5 pr-1 text-xs transition-colors ${
-                  active ? "bg-void-700 text-slate-100" : "text-slate-400 hover:bg-void-800 hover:text-slate-200"
+                className={`group flex h-7 shrink-0 items-center gap-2 rounded-sm pl-2.5 pr-1 text-xs transition-colors ${
+                  active ? "bg-raised text-fg" : "text-fg-2 hover:bg-hover hover:text-fg"
                 }`}
-                title="Double-click to rename · middle-click to close"
+                title="Double-click to rename. Middle-click to close"
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${dead ? "bg-pylon-red" : "bg-pylon-green"}`} />
+                <span className={`h-1.5 w-1.5 rounded-full ${dead ? "bg-danger" : "bg-ok"}`} />
                 {renamingTab === tab.id ? (
                   <input
                     autoFocus
@@ -141,7 +152,7 @@ export function TerminalPane() {
                       if (e.key === "Enter") commitRename();
                       if (e.key === "Escape") setRenamingTab(null);
                     }}
-                    className="w-24 rounded border border-pylon-cyan/50 bg-void-950 px-1 text-xs text-slate-100 outline-none"
+                    className="w-24 rounded-sm border border-accent/50 bg-panel px-1 text-xs text-fg outline-none"
                   />
                 ) : (
                   <span className="max-w-[140px] truncate">{tab.label}</span>
@@ -149,7 +160,7 @@ export function TerminalPane() {
                 <button
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); closeTerminalTab(tab); }}
-                  className={`rounded p-0.5 text-slate-500 hover:bg-void-600 hover:text-slate-200 ${active ? "" : "opacity-0 group-hover:opacity-100"}`}
+                  className={`rounded-sm p-0.5 text-fg-3 hover:bg-press hover:text-fg ${active ? "" : "opacity-0 group-hover:opacity-100"}`}
                   title="Close"
                 >
                   <X size={12} />
@@ -162,7 +173,7 @@ export function TerminalPane() {
             disabled={!activeSessionId || opening}
             title={activeSessionId ? `New terminal (${modKey()}+Shift+T)` : "Connect to a server first"}
           >
-            {opening ? <span className="h-3 w-3 animate-spin rounded-full border border-slate-400 border-t-transparent" /> : <Plus size={14} />}
+            {opening ? <span className="h-3 w-3 animate-spin rounded-full border border-fg-2 border-t-transparent" /> : <Plus size={14} />}
           </IconButton>
         </div>
 
@@ -173,19 +184,19 @@ export function TerminalPane() {
                 key={s.id}
                 onClick={() => { sendToTerminal(activeTab.terminalId, s.command + "\r"); focusTerminal(activeTab.terminalId); }}
                 title={s.command}
-                className="flex h-6 max-w-[130px] items-center gap-1 rounded-md border border-void-600 px-2 text-[11px] text-slate-300 hover:border-void-500 hover:bg-void-700"
+                className="flex h-6 max-w-[130px] items-center gap-1.5 rounded-sm px-2 text-2xs font-medium text-fg-2 shadow-[inset_0_0_0_1px_var(--line-1)] transition-[background-color,box-shadow,color] duration-ui hover:bg-hover hover:text-fg hover:shadow-[inset_0_0_0_1px_var(--line-3)]"
               >
-                <Zap size={10} style={{ color: s.color ?? undefined }} className="shrink-0" />
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-[2px] ${SWATCH_CLASS[toSwatch(s.color)].bg}`} />
                 <span className="truncate">{s.label}</span>
               </button>
             ))}
-            {snippets.length > 0 && <div className="mx-1 h-4 w-px bg-void-600" />}
+            {snippets.length > 0 && <div className="mx-1 h-4 w-px bg-line-2" />}
             <IconButton onClick={() => copySelection(activeTab.terminalId)} title="Copy selection"><ClipboardCopy size={13} /></IconButton>
             <IconButton onClick={() => pasteInto(activeTab.terminalId)} title="Paste"><ClipboardPaste size={13} /></IconButton>
             <IconButton onClick={() => clearTerminal(activeTab.terminalId)} title="Clear scrollback"><Eraser size={13} /></IconButton>
-            <div className="mx-1 h-4 w-px bg-void-600" />
+            <div className="mx-1 h-4 w-px bg-line-2" />
             <IconButton onClick={() => changeFontSize(-1)} title="Smaller text"><Minus size={13} /></IconButton>
-            <span className="tabular w-5 text-center text-[11px] text-slate-500">{settings.termFontSize}</span>
+            <span className="tabular w-5 text-center text-2xs text-fg-3">{settings.termFontSize}</span>
             <IconButton onClick={() => changeFontSize(1)} title="Larger text"><Plus size={13} /></IconButton>
           </div>
         )}
@@ -204,42 +215,31 @@ export function TerminalPane() {
         </div>
 
         {activeTab && activeDead && (
-          <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-void-500 bg-void-800 px-3 py-2 text-xs text-slate-300 shadow-popover">
+          <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-md bg-raised py-1.5 pl-3 pr-1.5 text-xs text-fg-2 shadow-float">
             <span>The shell has exited.</span>
-            <button onClick={() => restart(activeTab)} className="flex items-center gap-1 rounded-md bg-pylon-cyan px-2 py-1 font-medium text-on-accent hover:brightness-110">
-              <RotateCcw size={12} /> Restart
-            </button>
-            <button onClick={() => closeTerminalTab(activeTab)} className="rounded-md px-2 py-1 text-slate-400 hover:bg-void-700 hover:text-slate-200">Close</button>
+            <Button size="sm" variant="primary" icon={<RotateCcw size={12} />} onClick={() => restart(activeTab)}>Restart</Button>
+            <Button size="sm" variant="quiet" onClick={() => closeTerminalTab(activeTab)}>Close tab</Button>
           </div>
         )}
 
         {visibleTabs.length === 0 && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-void-600 bg-void-800 text-slate-500">
-              <TermIcon size={18} />
-            </div>
+          <div ref={emptyBox} className="absolute inset-0 flex items-center justify-center overflow-hidden">
             {session ? (
-              <>
-                <p className="text-sm text-slate-400">No terminal open for <span className="text-slate-200">{session.label}</span></p>
-                <button
-                  onClick={newTab}
-                  disabled={opening}
-                  className="flex items-center gap-1.5 rounded-md bg-pylon-cyan px-3 py-1.5 text-xs font-medium text-on-accent hover:brightness-110 disabled:opacity-60"
-                >
-                  <Plus size={13} /> Open terminal
-                </button>
-                <span className="text-2xs text-slate-600">{modKey()}+Shift+T</span>
-              </>
+              <EmptyState
+                className={short ? "!py-3" : ""}
+                icon={short ? undefined : <TermIcon size={18} />}
+                title={`No terminal open for ${session.label}`}
+                hint={short ? undefined : "Opens your login shell on the server. Snippets from Settings show up above it."}
+                action={<Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={newTab} loading={opening} kbd={shortcutHint("newTerminal")}>Open terminal</Button>}
+              />
             ) : (
-              <>
-                <p className="text-sm text-slate-400">Not connected</p>
-                <button
-                  onClick={() => useUiStore.getState().setConnectModal(true)}
-                  className="rounded-md border border-void-500 px-3 py-1.5 text-xs text-slate-300 hover:bg-void-700"
-                >
-                  Connect to a server…
-                </button>
-              </>
+              <EmptyState
+                className={short ? "!py-3" : ""}
+                icon={short ? undefined : <TermIcon size={18} />}
+                title="Not connected"
+                hint={short ? undefined : "Connect to a server to open a shell on it."}
+                action={<Button size="sm" onClick={() => useUiStore.getState().setConnectModal(true)} kbd={shortcutHint("connect")}>New connection</Button>}
+              />
             )}
           </div>
         )}

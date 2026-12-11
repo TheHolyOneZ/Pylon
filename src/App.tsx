@@ -30,8 +30,10 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { toast } from "./stores/toastStore";
 import { errMsg } from "./lib/format";
 import { isMac, parentLocal } from "./lib/path";
+import { applyMotion, applyTheme, watchSystemTheme } from "./lib/theme";
 import { uploadDroppedPaths } from "./lib/fileOps";
 import { ensureTerminalListeners } from "./lib/terminalManager";
+import { SHORTCUTS, matchShortcut } from "./lib/shortcuts";
 
 function inTerminal(t: EventTarget | null) {
   return !!(t as HTMLElement | null)?.closest?.(".xterm");
@@ -47,28 +49,34 @@ function useGlobalShortcuts() {
       const mac = isMac();
       const mod = mac ? e.metaKey : e.ctrlKey;
       if (!mod || e.altKey) return;
-      const k = e.key.toLowerCase();
       const term = inTerminal(e.target);
       if (term && !mac && !e.shiftKey) return;
       const ui = useUiStore.getState();
       const conn = useConnectionStore.getState();
       const field = inField(e.target);
+      const allowed = (id: string) => {
+        const s = SHORTCUTS.find((x) => x.id === id);
+        if (!s || (s.notInField && field) || (s.notInTerminal && term)) return false;
+        return matchShortcut(id, e);
+      };
 
       const act = (fn: () => void) => { e.preventDefault(); e.stopPropagation(); fn(); };
-      if (k === "k" || (e.shiftKey && k === "p")) return act(() => ui.setCommandPalette(!ui.commandPaletteOpen));
-      if (k === "n" && !e.shiftKey) return act(() => ui.setConnectModal(true));
-      if (k === "j" || (k === "t" && !e.shiftKey && !term)) return act(() => ui.toggleTransferDrawer());
-      if (k === "t" && e.shiftKey) return act(() => {
+      if (allowed("palette")) return act(() => ui.setCommandPalette(!ui.commandPaletteOpen));
+      if (allowed("connect")) return act(() => ui.setConnectModal(true));
+      if (allowed("newTerminal")) return act(() => {
         if (!conn.activeSessionId) return toast.info("Not connected", "Connect to a server to open a terminal");
         if (ui.activeTab !== "terminal" && !(ui.activeTab === "files" && ui.bottomMode !== "hidden" && ui.bottomMode !== "log")) ui.setActiveTab("terminal");
         openTerminalTab(conn.activeSessionId);
       });
-      if (k === "d" && e.shiftKey && conn.activeSessionId) return act(() => conn.disconnectFromServer(conn.activeSessionId!));
-      if (k === ",") return act(() => ui.setActiveTab("settings"));
-      if (k === "b" && !field) return act(() => ui.toggleSidebar());
-      if (k === "`") return act(() => ui.setBottomMode(ui.bottomMode === "hidden" ? "terminal" : "hidden"));
+      if (allowed("drawer") && !(term && e.key.toLowerCase() === "t")) return act(() => ui.toggleTransferDrawer());
+      if (allowed("disconnect") && conn.activeSessionId) return act(() => conn.disconnectFromServer(conn.activeSessionId!));
+      if (allowed("settings")) return act(() => ui.setActiveTab("settings"));
+      if (allowed("sidebar")) return act(() => ui.toggleSidebar());
+      if (allowed("bottomPanel")) return act(() => ui.setBottomMode(ui.bottomMode === "hidden" ? "terminal" : "hidden"));
       const tabs = ["files", "terminal", "sync", "transfers"] as const;
-      if (/^[1-4]$/.test(k) && !field) return act(() => ui.setActiveTab(tabs[Number(k) - 1]));
+      for (let i = 0; i < tabs.length; i++) {
+        if (allowed(`tab${i + 1}`)) return act(() => ui.setActiveTab(tabs[i]));
+      }
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -127,7 +135,7 @@ function useBackendEvents() {
                   useFileStore.getState().navigateRemote(r.info.id, lastPath).catch(() => {});
                 }
               }
-              toast.success("Reconnected", `${conn.label} — failed transfers can be retried and will resume`);
+              toast.success(`Reconnected to ${conn.label}`, "Failed transfers can be retried and continue where they stopped.");
             }
             else toast.warning("Reconnect needs attention", `${conn.label}: the host key must be confirmed in ZVault`);
           } catch (err) {
@@ -138,7 +146,7 @@ function useBackendEvents() {
         }
       }),
       listen<any>("ssh://host-key-changed", (e) => {
-        addActivity({ type: "warning", message: `Host key changed for ${e.payload.host}`, detail: `${e.payload.old_fingerprint} → ${e.payload.fingerprint}` });
+        addActivity({ type: "warning", message: `Host key changed for ${e.payload.host}`, detail: `Saved ${e.payload.old_fingerprint}, now ${e.payload.fingerprint}` });
       }),
       listen<any>("transfer://batch-new", (e) => {
         handleBatchNew(e.payload);
@@ -226,8 +234,11 @@ function useCloseGuard() {
 function Shell() {
   const { connectModalOpen, vaultModalOpen, transferDrawerOpen, setTransferDrawer, commandPaletteOpen, setCommandPalette, overwritePrompt } = useUiStore();
   const theme = useSettingsStore((s) => s.theme);
+  const motion = useSettingsStore((s) => s.motion);
 
-  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
+  useEffect(() => { applyTheme(theme); }, [theme]);
+  useEffect(() => { applyMotion(motion); }, [motion]);
+  useEffect(() => watchSystemTheme(() => useSettingsStore.getState().theme), []);
   useGlobalShortcuts();
   useAutoLock();
   useBackendEvents();
@@ -235,7 +246,7 @@ function Shell() {
   useCloseGuard();
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-void-950 text-slate-200">
+    <div className="flex h-full flex-col overflow-hidden bg-panel text-fg">
       <TitleBar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />

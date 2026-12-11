@@ -10,7 +10,7 @@ import type { AuthArgs, TestResult } from "../../lib/tauri";
 import { errMsg } from "../../lib/format";
 import { SshConfigHost } from "../../types";
 import { useHostKeyFlow } from "./HostKeyModal";
-import { Button, Callout, Field, Input, Modal, ModalBody, ModalFooter, Segmented } from "../ui/primitives";
+import { Button, Callout, Field, Input, Modal, ModalBody, ModalFooter, PasswordInput, Segmented } from "../ui/primitives";
 import { ContextMenu } from "../files/ContextMenu";
 import { AnimatePresence } from "framer-motion";
 
@@ -85,13 +85,15 @@ export function ConnectModal() {
     try {
       const r: TestResult = await api.testConnection(args);
       if (r.success) {
-        setTestResult({ ok: true, text: `Login works · ${r.latency_ms} ms${r.server_version ? ` · ${r.server_version.replace(/^SSH-2\.0-/, "")}` : ""}` });
+        setTestResult({ ok: true, text: `Login works in ${r.latency_ms} ms${r.server_version ? `, ${r.server_version.replace(/^SSH-2\.0-/, "")}` : ""}` });
       } else {
         setTestResult({
           ok: false,
           text: r.reason === "host_key_changed"
-            ? "Reachable, but the host key differs from known_hosts. Connect to review it."
-            : `Server reachable (${r.latency_ms} ms). Its host key isn't trusted yet — credentials were not sent. Connect to review it.`,
+            ? "The server answers, but its host key differs from known_hosts. Connect to review it."
+            : r.reason === "host_key_other_type"
+              ? `The server answers, but with a ${r.key_type ?? "different"} key while known_hosts has ${(r.known_types ?? []).join(", ") || "another type"}. Credentials were not sent. Connect to review it.`
+              : `The server answers in ${r.latency_ms} ms. Its host key isn't trusted yet, so credentials were not sent. Connect to review it.`,
         });
       }
     } catch (e) {
@@ -181,7 +183,7 @@ export function ConnectModal() {
               <Field label="Username">
                 <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="root" />
               </Field>
-              <Field label={<>Name <span className="font-normal text-slate-500">(optional)</span></>}>
+              <Field label={<>Name <span className="font-normal text-fg-3">(optional)</span></>}>
                 <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={username && host ? `${username}@${host}` : "Production"} />
               </Field>
             </div>
@@ -202,7 +204,7 @@ export function ConnectModal() {
 
             {authMode === "password" && (
               <Field label="Password" hint="Falls back to keyboard-interactive if the server requires it.">
-                <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} />
               </Field>
             )}
 
@@ -216,7 +218,7 @@ export function ConnectModal() {
                       placeholder={"-----BEGIN OPENSSH PRIVATE KEY-----\n…"}
                       rows={4}
                       spellCheck={false}
-                      className="field resize-none font-mono text-[11.5px]"
+                      className="field resize-none font-mono text-2xs"
                     />
                   </Field>
                 ) : (
@@ -227,11 +229,11 @@ export function ConnectModal() {
                     </div>
                   </Field>
                 )}
-                <button onClick={() => setPasteKey((v) => !v)} className="text-xs text-pylon-cyan hover:underline">
+                <button onClick={() => setPasteKey((v) => !v)} className="text-xs text-accent-text hover:underline">
                   {pasteKey ? "Use a key file instead" : "Paste key text instead"}
                 </button>
-                <Field label={<>Key passphrase <span className="font-normal text-slate-500">(if the key is encrypted)</span></>}>
-                  <Input type="password" value={keyPassphrase} onChange={(e) => setKeyPassphrase(e.target.value)} />
+                <Field label={<>Key passphrase <span className="font-normal text-fg-3">(if the key is encrypted)</span></>}>
+                  <PasswordInput value={keyPassphrase} onChange={(e) => setKeyPassphrase(e.target.value)} />
                 </Field>
               </div>
             )}
@@ -242,17 +244,17 @@ export function ConnectModal() {
               </Callout>
             )}
 
-            <div className="space-y-2 rounded-lg border border-void-600 bg-void-900/50 px-3 py-2.5">
-              <label className="flex items-center gap-2 text-[13px] text-slate-300">
+            <div className="space-y-2 rounded-md border border-line-1 bg-ground/50 px-3 py-2.5">
+              <label className="flex items-center gap-2 text-sm text-fg-2">
                 <input type="checkbox" checked={saveToServers} onChange={(e) => setSaveToServers(e.target.checked)} />
                 Save to the sidebar
               </label>
               {saveToServers && authMode === "password" && (
-                <label className="flex items-start gap-2 pl-6 text-xs text-slate-400">
+                <label className="flex items-start gap-2 pl-6 text-xs text-fg-2">
                   <input type="checkbox" className="mt-0.5" checked={savePassword} onChange={(e) => setSavePassword(e.target.checked)} />
                   <span>
                     Remember the password on this computer
-                    <span className="block text-slate-500">Stored unencrypted in the app's local storage — use ZVault for encrypted storage.</span>
+                    <span className="block text-fg-3">Saved without encryption in the app's local storage. Use ZVault to keep it encrypted.</span>
                   </span>
                 </label>
               )}
@@ -273,7 +275,7 @@ export function ConnectModal() {
         <ModalFooter className="justify-between">
           <Button variant="ghost" onClick={handleTest} loading={testing} disabled={!canSubmit || connecting}>Test</Button>
           <div className="flex gap-2">
-            <Button variant="ghost" onClick={() => setConnectModal(false)}>Cancel</Button>
+            <Button variant="quiet" onClick={() => setConnectModal(false)}>Cancel</Button>
             <Button variant="primary" icon={<Plug size={14} />} onClick={handleConnect} loading={connecting} disabled={!canSubmit}>
               Connect
             </Button>
@@ -287,7 +289,7 @@ export function ConnectModal() {
             y={configMenu.y}
             onClose={() => setConfigMenu(null)}
             items={configHosts.map((h) => ({
-              label: `${h.alias}${h.hostname && h.hostname !== h.alias ? ` — ${h.user ? `${h.user}@` : ""}${h.hostname}` : ""}`,
+              label: `${h.alias}${h.hostname && h.hostname !== h.alias ? `, ${h.user ? `${h.user}@` : ""}${h.hostname}` : ""}`,
               icon: <Server size={13} />,
               onClick: () => applyConfigHost(h),
             }))}

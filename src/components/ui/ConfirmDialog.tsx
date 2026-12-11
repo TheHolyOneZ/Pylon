@@ -41,14 +41,14 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             key="confirm"
             onClose={() => done(false)}
             width={420}
-            icon={o.danger ? <AlertTriangle size={16} className="text-pylon-red" /> : <HelpCircle size={16} />}
+            icon={o.danger ? <AlertTriangle size={16} className="text-danger" /> : <HelpCircle size={16} />}
             title={o.title ?? "Are you sure?"}
           >
             <ModalBody>
-              <p className="text-[13px] leading-relaxed text-slate-300">{o.message}</p>
+              <p className="text-sm leading-relaxed text-fg-2">{o.message}</p>
             </ModalBody>
             <ModalFooter>
-              <Button variant="ghost" onClick={() => done(false)}>{o.cancelLabel ?? "Cancel"}</Button>
+              <Button variant="quiet" onClick={() => done(false)}>{o.cancelLabel ?? "Cancel"}</Button>
               <Button variant={o.danger ? "danger" : "primary"} onClick={() => done(true)} data-autofocus>
                 {o.confirmLabel ?? "Confirm"}
               </Button>

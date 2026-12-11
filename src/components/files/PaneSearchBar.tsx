@@ -1,4 +1,5 @@
 import { Search, X } from "lucide-react";
+import { Select } from "../ui/primitives";
 
 export type TypeFilter = "all" | "folders" | "code" | "images" | "media" | "docs" | "archives";
 
@@ -32,9 +33,15 @@ export function PaneSearchBar({ value, onChange, matchCount, totalCount, inputRe
     try { new RegExp(value); } catch { badRegex = true; }
   }
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-void-600 px-2">
-      <div className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-void-950/40 px-2 ${badRegex ? "border-pylon-red/60" : "border-void-600 focus-within:border-pylon-cyan/60"}`}>
-        <Search size={13} className="shrink-0 text-slate-500" />
+    <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line-1 px-2">
+      <div
+        className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm bg-sunken px-2 transition-shadow duration-ui ${
+          badRegex
+            ? "shadow-[inset_0_0_0_1px_rgb(var(--c-danger)/0.6)]"
+            : "shadow-[inset_0_0_0_1px_var(--line-1)] hover:shadow-[inset_0_0_0_1px_var(--line-3)] focus-within:!shadow-[inset_0_0_0_1px_var(--accent-line),0_0_0_3px_var(--accent-soft)]"
+        }`}
+      >
+        <Search size={13} className="shrink-0 text-fg-3" />
         <input
           ref={inputRef}
           value={value}
@@ -43,34 +50,36 @@ export function PaneSearchBar({ value, onChange, matchCount, totalCount, inputRe
             if (e.key === "Escape") { onChange(""); onTypeFilter("all"); e.currentTarget.blur(); }
             if (e.key === "ArrowDown" || e.key === "Enter") e.currentTarget.blur();
           }}
-          placeholder={regexMode ? "Filter (regular expression)" : "Filter"}
+          placeholder={regexMode ? "Regex, like \\.(jpe?g|png)$" : "Filter by name"}
           spellCheck={false}
-          className="h-full min-w-0 flex-1 bg-transparent text-xs text-slate-200 outline-none"
+          className="h-full min-w-0 flex-1 bg-transparent text-xs text-fg outline-none"
         />
-        {filtering && <span className="tabular shrink-0 text-[11px] text-slate-500">{matchCount}/{totalCount}</span>}
+        {filtering && <span className="tabular shrink-0 text-2xs text-fg-3">{matchCount}/{totalCount}</span>}
         {value && (
-          <button onClick={() => onChange("")} className="shrink-0 rounded p-0.5 text-slate-500 hover:text-slate-200" title="Clear">
+          <button onClick={() => onChange("")} className="shrink-0 rounded-sm p-0.5 text-fg-3 hover:text-fg" title="Clear">
             <X size={12} />
           </button>
         )}
         {onRegexToggle && (
           <button
             onClick={onRegexToggle}
-            title="Regular expression"
-            className={`shrink-0 rounded px-1 font-mono text-[11px] ${regexMode ? "bg-pylon-cyan/15 text-pylon-cyan" : "text-slate-500 hover:text-slate-300"}`}
+            title={regexMode ? "Regular expression on" : "Use a regular expression"}
+            aria-pressed={regexMode}
+            className={`shrink-0 rounded-xs px-1 font-mono text-2xs transition-colors duration-ui ${regexMode ? "bg-accent-soft text-accent-text" : "text-fg-3 hover:text-fg-2"}`}
           >
             .*
           </button>
         )}
       </div>
-      <select
+      <Select
         value={typeFilter}
-        onChange={(e) => onTypeFilter(e.target.value as TypeFilter)}
-        className={`h-7 shrink-0 rounded-md text-xs ${typeFilter !== "all" ? "!border-pylon-cyan/50 text-pylon-cyan" : ""}`}
-        title="Filter by type"
-      >
-        {TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-      </select>
+        onChange={onTypeFilter}
+        size="sm"
+        label="Filter by type"
+        minWidth={150}
+        className={`!w-[112px] shrink-0 ${typeFilter !== "all" ? "!text-accent-text" : ""}`}
+        options={TYPES.map((t) => ({ value: t.id, label: t.label }))}
+      />
     </div>
   );
 }

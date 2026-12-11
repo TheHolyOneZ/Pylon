@@ -26,7 +26,7 @@ export function joinLocalPath(parent: string, child: string): string {
 }
 
 export interface ConnectResult {
-  status: "connected" | "host_key_unknown" | "host_key_changed";
+  status: "connected" | "host_key_unknown" | "host_key_changed" | "host_key_other_type";
   info?: ConnectionInfo;
   verification?: HostKeyVerification;
 }
@@ -42,7 +42,8 @@ export interface AuthArgs {
 
 export interface TestResult {
   success: boolean;
-  reason?: "host_key_unknown" | "host_key_changed";
+  reason?: "host_key_unknown" | "host_key_changed" | "host_key_other_type";
+  known_types?: string[];
   fingerprint?: string;
   key_type?: string;
   latency_ms: number;
@@ -200,6 +201,12 @@ export interface CredentialInput {
 export const vaultAddCredential = (args: CredentialInput) => invoke<string>("vault_add_credential", { ...args });
 export const vaultUpdateCredential = (id: string, args: CredentialInput) => invoke<void>("vault_update_credential", { id, ...args });
 export const vaultListCredentials = () => invoke<Credential[]>("vault_list_credentials");
+export interface CredentialSecret {
+  password: string | null;
+  private_key: string | null;
+  key_passphrase: string | null;
+}
+export const vaultCredentialSecret = (id: string) => invoke<CredentialSecret>("vault_credential_secret", { id });
 export const vaultDeleteCredential = (id: string) => invoke<void>("vault_delete_credential", { id });
 export const vaultConnect = (credentialId: string) => invoke<ConnectResult>("vault_connect", { credentialId });
 export const vaultAcceptHostKeyAndConnect = (args: { credentialId: string; fingerprint: string; permanent: boolean }) =>

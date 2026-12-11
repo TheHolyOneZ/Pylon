@@ -8,6 +8,7 @@ export interface Toast {
   title: string;
   message?: string;
   duration: number;
+  action?: { label: string; run: () => void };
 }
 
 interface ToastStore {
@@ -48,4 +49,6 @@ export const toast = {
     useToastStore.getState().push({ type: "warning", title, message, duration: 5000 }),
   persistent: (title: string, message?: string) =>
     useToastStore.getState().push({ type: "info", title, message, duration: 0 }),
+  undo: (title: string, message: string | undefined, run: () => void) =>
+    useToastStore.getState().push({ type: "info", title, message, duration: 6000, action: { label: "Undo", run } }),
 };

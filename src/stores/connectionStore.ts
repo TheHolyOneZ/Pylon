@@ -41,17 +41,17 @@ interface ConnectionStore {
   lockVault: () => Promise<void>;
 }
 
-function policyGate(verification: HostKeyVerification): "prompt" | "accept" {
-  const policy = useSettingsStore.getState().hostKeyPolicy;
-  const changed = verification.status === "changed";
+export function policyGate(verification: HostKeyVerification, policy = useSettingsStore.getState().hostKeyPolicy): "prompt" | "accept" {
+  const status = verification.status;
+  const target = verification.port === 22 ? verification.host : `${verification.host}:${verification.port}`;
   if (policy === "strict") {
-    throw new Error(
-      changed
-        ? `Host key for ${verification.host} has CHANGED — strict policy refused the connection.`
-        : `Unknown host key for ${verification.host} — strict policy only allows hosts already in known_hosts.`,
-    );
+    if (status === "changed") throw new Error(`The host key for ${target} has changed. Strict host key checking refused the connection.`);
+    if (status === "other_type") {
+      throw new Error(`${target} showed a ${verification.key_type} key, but known_hosts only has ${(verification.known_types ?? []).join(", ") || "other"} keys for it. Strict host key checking refused the connection.`);
+    }
+    throw new Error(`${target} is not in known_hosts. Strict host key checking only connects to servers already there.`);
   }
-  if (policy === "auto-accept" && !changed) return "accept";
+  if (policy === "auto-accept" && status === "unknown") return "accept";
   return "prompt";
 }
 
@@ -82,7 +82,7 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     useActivityStore.getState().add({
       type: "success",
       message: `Connected to ${info.label}`,
-      detail: `${info.username}@${info.host}:${info.port}${info.server_version ? ` · ${info.server_version}` : ""}`,
+      detail: `${info.username}@${info.host}:${info.port}${info.server_version ? `, ${info.server_version}` : ""}`,
     });
   },
 
@@ -101,7 +101,7 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     }
     const v = result.verification!;
     if (policyGate(v) === "accept") {
-      const info = await get().acceptQuick(args, v.fingerprint, false);
+      const info = await get().acceptQuick(args, v.fingerprint, true);
       return { kind: "connected", info };
     }
     return { kind: "host_key", verification: v };
@@ -122,7 +122,7 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     }
     const v = result.verification!;
     if (policyGate(v) === "accept") {
-      const info = await get().acceptVault(credentialId, v.fingerprint, false);
+      const info = await get().acceptVault(credentialId, v.fingerprint, true);
       return { kind: "connected", info };
     }
     return { kind: "host_key", verification: v };

@@ -1,12 +1,12 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource-variable/inter";
-import "@fontsource/jetbrains-mono/400.css";
-import "@fontsource/jetbrains-mono/500.css";
-import "@fontsource/jetbrains-mono/700.css";
+import "@fontsource-variable/instrument-sans/standard.css";
+import "@fontsource-variable/saira/standard.css";
+import "@fontsource-variable/jetbrains-mono";
 import App from "./App";
 import "./styles/globals.css";
 import { initPlatform } from "./lib/path";
+import { applyMotion, applyTheme } from "./lib/theme";
 import { getHomeDir } from "./lib/tauri";
 import { useFileStore } from "./stores/fileStore";
 import { useSettingsStore } from "./stores/settingsStore";
@@ -23,7 +23,8 @@ document.addEventListener(
 
 async function bootstrap() {
   await initPlatform();
-  document.documentElement.setAttribute("data-theme", useSettingsStore.getState().theme);
+  applyTheme(useSettingsStore.getState().theme);
+  applyMotion(useSettingsStore.getState().motion);
 
   const fs = useFileStore.getState();
   const custom = useSettingsStore.getState().defaultLocalPath.trim();

@@ -30,6 +30,11 @@ pub const PARTIAL_SUFFIX: &str = ".pylon-part";
 const RUNNING: u8 = 0;
 const PAUSED: u8 = 1;
 const CANCELLED: u8 = 2;
+const ABORTED: u8 = 3;
+
+pub const ABORT_DISCONNECTED: &str = "Stopped because you disconnected from the server";
+pub const ABORT_LOST: &str = "Stopped because the connection to the server was lost";
+pub const NOT_VERIFIED_NO_TOOL: &str = "Not verified: the server can't run sha256sum or shasum";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +71,8 @@ pub struct TransferRecord {
     pub sha256_local: Option<String>,
     pub sha256_remote: Option<String>,
     pub checksum_verified: Option<bool>,
+    #[serde(default)]
+    pub checksum_note: Option<String>,
     pub retry_count: u32,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
@@ -88,16 +95,18 @@ pub struct ChecksumResult {
     pub sha256_local: String,
     pub sha256_remote: Option<String>,
     pub verified: bool,
+    pub note: Option<String>,
 }
 
 pub struct ControlFlags {
     state: AtomicU8,
     rate_limit: AtomicU64,
+    abort_reason: Mutex<Option<String>>,
 }
 
 impl ControlFlags {
     fn new(rate: Option<u64>) -> Arc<Self> {
-        Arc::new(Self { state: AtomicU8::new(RUNNING), rate_limit: AtomicU64::new(rate.unwrap_or(0)) })
+        Arc::new(Self { state: AtomicU8::new(RUNNING), rate_limit: AtomicU64::new(rate.unwrap_or(0)), abort_reason: Mutex::new(None) })
     }
     fn is_cancelled(&self) -> bool {
         self.state.load(Ordering::Relaxed) == CANCELLED
@@ -105,13 +114,38 @@ impl ControlFlags {
     fn is_paused(&self) -> bool {
         self.state.load(Ordering::Relaxed) == PAUSED
     }
+    fn is_running(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == RUNNING
+    }
+    fn abort(&self, reason: &str) {
+        *self.abort_reason.lock().unwrap() = Some(reason.to_string());
+        let _ = self.state.compare_exchange(RUNNING, ABORTED, Ordering::Relaxed, Ordering::Relaxed);
+        let _ = self.state.compare_exchange(PAUSED, ABORTED, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    fn aborted(&self) -> Option<String> {
+        if self.state.load(Ordering::Relaxed) != ABORTED {
+            return None;
+        }
+        self.abort_reason.lock().unwrap().clone()
+    }
+}
+
+fn wait_while_paused(flags: &ControlFlags) {
+    while flags.is_paused() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+struct Batch {
+    session_id: String,
+    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Default)]
 pub struct TransferRegistry {
     transfers: Arc<Mutex<HashMap<String, TransferRecord>>>,
     controls: Arc<Mutex<HashMap<String, Arc<ControlFlags>>>>,
-    batches: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    batches: Arc<Mutex<HashMap<String, Batch>>>,
 }
 
 impl TransferRegistry {
@@ -186,10 +220,10 @@ impl TransferRegistry {
             .retain(|_, r| matches!(r.state, TransferState::Running | TransferState::Paused | TransferState::Queued));
     }
 
-    pub fn new_batch(&self) -> (String, Arc<AtomicBool>) {
+    pub fn new_batch(&self, session_id: &str) -> (String, Arc<AtomicBool>) {
         let id = Uuid::new_v4().to_string();
         let flag = Arc::new(AtomicBool::new(false));
-        self.batches.lock().unwrap().insert(id.clone(), flag.clone());
+        self.batches.lock().unwrap().insert(id.clone(), Batch { session_id: session_id.to_string(), cancel: flag.clone() });
         (id, flag)
     }
 
@@ -197,9 +231,29 @@ impl TransferRegistry {
         self.batches.lock().unwrap().remove(id);
     }
 
+    pub fn abort_session(&self, session_id: &str, reason: &str) {
+        for b in self.batches.lock().unwrap().values().filter(|b| b.session_id == session_id) {
+            b.cancel.store(true, Ordering::Relaxed);
+        }
+        let ids: Vec<String> = self
+            .transfers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.session_id == session_id && matches!(r.state, TransferState::Running | TransferState::Paused | TransferState::Queued))
+            .map(|r| r.id.clone())
+            .collect();
+        let controls = self.controls.lock().unwrap();
+        for id in ids {
+            if let Some(f) = controls.get(&id) {
+                f.abort(reason);
+            }
+        }
+    }
+
     pub fn cancel_batch(&self, batch_id: &str) {
-        if let Some(f) = self.batches.lock().unwrap().get(batch_id) {
-            f.store(true, Ordering::Relaxed);
+        if let Some(b) = self.batches.lock().unwrap().get(batch_id) {
+            b.cancel.store(true, Ordering::Relaxed);
         }
         let ids: Vec<String> = self
             .transfers
@@ -226,6 +280,53 @@ pub struct TransferOpts {
 
 const VERIFY_MIN_BYTES: u64 = 1024 * 1024;
 
+enum Verdict {
+    Match(String),
+    Mismatch(String),
+    Skipped(Option<&'static str>),
+}
+
+fn check_remote(conn: &SshConn, remote: &str, size: u64, opts: &TransferOpts, local_sha: &str) -> Verdict {
+    if !opts.verify || size < VERIFY_MIN_BYTES {
+        return Verdict::Skipped(None);
+    }
+    match remote_sha256(conn, remote) {
+        Some(sha) if sha == local_sha => Verdict::Match(sha),
+        Some(sha) => Verdict::Mismatch(sha),
+        None => Verdict::Skipped(Some(NOT_VERIFIED_NO_TOOL)),
+    }
+}
+
+fn record_verdict(registry: &TransferRegistry, id: &str, verdict: &Verdict) {
+    registry.update(id, |r| match verdict {
+        Verdict::Match(sha) => {
+            r.sha256_remote = Some(sha.clone());
+            r.checksum_verified = Some(true);
+        }
+        Verdict::Mismatch(sha) => {
+            r.sha256_remote = Some(sha.clone());
+            r.checksum_verified = Some(false);
+        }
+        Verdict::Skipped(note) => r.checksum_note = note.map(str::to_string),
+    });
+}
+
+pub fn strip_for_upload(local: &Path, size: u64) -> PylonResult<Vec<u8>> {
+    if size > STRIP_MAX_BYTES {
+        return Err(PylonError::Other(
+            "Not uploaded: the file is over 256 MB, too large to remove its metadata. Turn off Strip metadata to upload it unchanged.".into(),
+        ));
+    }
+    let raw = std::fs::read(local).map_err(|e| PylonError::Io(format!("{}: {e}", local.display())))?;
+    metadata::strip_bytes(&raw, local).map_err(|e| {
+        let reason = e.to_string();
+        let reason = reason.strip_prefix("Metadata error: ").unwrap_or(&reason);
+        PylonError::Other(format!(
+            "Not uploaded: its metadata couldn't be removed ({reason}). Turn off Strip metadata to upload it unchanged."
+        ))
+    })
+}
+
 fn remote_sha256(conn: &SshConn, path: &str) -> Option<String> {
     let q = format!("'{}'", path.replace('\'', "'\\''"));
     let cmd = format!("sha256sum -- {q} 2>/dev/null || shasum -a 256 -- {q} 2>/dev/null");
@@ -238,23 +339,21 @@ fn remote_sha256(conn: &SshConn, path: &str) -> Option<String> {
     (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
 }
 
-fn verify_remote(conn: &SshConn, registry: &TransferRegistry, id: &str, remote: &str, local_sha: &str, size: u64, opts: &TransferOpts) -> PylonResult<()> {
-    if !opts.verify || size < VERIFY_MIN_BYTES {
-        return Ok(());
+fn commit_upload(conn: &SshConn, sftp: &ssh2::Sftp, tmp: &str, dst: &str, existed: bool, sha: &str, verdict: &Verdict) -> PylonResult<()> {
+    if let Verdict::Mismatch(remote_sha) = verdict {
+        let _ = sftp.unlink(Path::new(tmp));
+        let kept = if existed { "The file on the server was not replaced." } else { "Nothing was left on the server." };
+        return Err(mismatch_error(sha, remote_sha, kept));
     }
-    let Some(remote_sha) = remote_sha256(conn, remote) else { return Ok(()) };
-    let ok = remote_sha == local_sha;
-    registry.update(id, |r| {
-        r.sha256_remote = Some(remote_sha.clone());
-        r.checksum_verified = Some(ok);
-    });
-    if !ok {
-        return Err(PylonError::Transfer(format!(
-            "Checksum mismatch for {remote}: local {}… vs server {}… — the copy is not identical",
-            &local_sha[..12], &remote_sha[..12]
-        )));
-    }
-    Ok(())
+    rsftp::replace_file(conn, sftp, tmp, dst, existed)
+}
+
+fn mismatch_error(local_sha: &str, remote_sha: &str, kept: &str) -> PylonError {
+    PylonError::Transfer(format!(
+        "Checksum mismatch: SHA-256 {}… here, {}… on the server. {kept}",
+        &local_sha[..12.min(local_sha.len())],
+        &remote_sha[..12.min(remote_sha.len())]
+    ))
 }
 
 impl TransferOpts {
@@ -361,16 +460,17 @@ fn checkpoint(app: &AppHandle, registry: &TransferRegistry, flags: &ControlFlags
     if flags.is_paused() {
         registry.update(id, |r| r.state = TransferState::Paused);
         emit_progress(app, id, done, total, 0.0, None, TransferState::Paused);
-        while flags.is_paused() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if !flags.is_cancelled() {
+        wait_while_paused(flags);
+        if flags.is_running() {
             registry.update(id, |r| r.state = TransferState::Running);
             emit_progress(app, id, done, total, 0.0, None, TransferState::Running);
         }
     }
     if flags.is_cancelled() {
         return Err(PylonError::Transfer("Cancelled".into()));
+    }
+    if let Some(reason) = flags.aborted() {
+        return Err(PylonError::Transfer(reason));
     }
     Ok(paused_at.elapsed())
 }
@@ -437,6 +537,7 @@ fn new_record(
         sha256_local: None,
         sha256_remote: None,
         checksum_verified: None,
+        checksum_note: None,
         retry_count: 0,
         started_at: Some(chrono::Utc::now().to_rfc3339()),
         finished_at: None,
@@ -460,7 +561,8 @@ fn conclude(
                 transfer_id: id.to_string(),
                 sha256_local: sha,
                 sha256_remote: rec.as_ref().and_then(|r| r.sha256_remote.clone()),
-                verified: rec.and_then(|r| r.checksum_verified).unwrap_or(false),
+                verified: rec.as_ref().and_then(|r| r.checksum_verified).unwrap_or(false),
+                note: rec.and_then(|r| r.checksum_note),
             });
             Ok(id.to_string())
         }
@@ -472,7 +574,7 @@ fn conclude(
         }
         Err(e) => {
             let done = registry.get_record(id).map(|r| r.transferred_bytes).unwrap_or(0);
-            let msg = e.to_string();
+            let msg = flags.aborted().unwrap_or_else(|| e.to_string());
             registry.finish(id, TransferState::Failed(msg.clone()), None);
             emit_progress(app, id, done, total, 0.0, None, TransferState::Failed(msg));
             Err(e)
@@ -493,44 +595,37 @@ pub fn upload(
     let local = PathBuf::from(local_path);
     let meta = std::fs::metadata(&local).map_err(|e| PylonError::Io(format!("{local_path}: {e}")))?;
     if meta.is_dir() {
-        return Err(PylonError::Transfer(format!("{local_path} is a folder — use folder upload")));
+        return Err(PylonError::Transfer(format!("{local_path} is a folder, use folder upload")));
     }
 
-    let mut stripped: Option<Vec<u8>> = None;
-    if opts.strip_metadata && metadata::is_strippable(&local) {
-        if meta.len() <= STRIP_MAX_BYTES {
-            let raw = std::fs::read(&local)?;
-            stripped = Some(match metadata::strip_bytes(&raw, &local) {
-                Ok(clean) => clean,
-                Err(e) => {
-                    tracing::warn!("metadata strip failed for {local_path}: {e} — uploading original");
-                    raw
-                }
-            });
-        } else {
-            tracing::warn!("{local_path} too large to strip metadata in memory; uploading original");
-        }
-    }
-    let total = stripped.as_ref().map(|d| d.len() as u64).unwrap_or(meta.len());
+    let wants_strip = opts.strip_metadata && metadata::is_strippable(&local);
+    let resumable = !wants_strip;
     let final_name = remote_path.rsplit('/').next().unwrap_or("file").to_string();
     let parent_dir = rsftp::parent(remote_path).unwrap_or_else(|| "/".into());
-    let key = partial_key(&[local_path, &meta.len().to_string(), &mtime_secs(&meta).to_string(), &stripped.is_some().to_string()]);
+    let key = partial_key(&[local_path, &meta.len().to_string(), &mtime_secs(&meta).to_string(), &wants_strip.to_string()]);
     let tmp_remote = rsftp::join(&parent_dir, &partial_name(&final_name, &key));
-    let resumable = stripped.is_none();
+    let mut total = meta.len();
 
     let record = new_record(&id, session_id, TransferDirection::Upload, local_path, remote_path, total, 0, opts);
     let flags = registry.register(record.clone());
     let _ = app.emit("transfer://new", &record);
 
     let result = (|| -> PylonResult<(u64, String)> {
+        let stripped = if wants_strip { Some(strip_for_upload(&local, meta.len())?) } else { None };
+        if let Some(data) = &stripped {
+            total = data.len() as u64;
+            registry.update(&id, |r| r.total_bytes = total);
+        }
+
         let sftp = conn.sftp()?;
         rsftp::mkdir_p_with(&sftp, &parent_dir)?;
+        rsftp::restore_interrupted_replace(&sftp, remote_path);
 
         let existing_perm = match sftp.stat(Path::new(remote_path)) {
             Ok(st) if st.is_dir() => {
                 return Err(PylonError::Transfer(format!("{remote_path} is a folder on the server")));
             }
-            Ok(st) => st.perm.map(|p| p & 0o7777),
+            Ok(st) => Some(st.perm.map(|p| p & 0o7777)),
             Err(e) if is_not_found(&e) => None,
             Err(e) => return Err(sftp_error(&format!("stat {remote_path}"), &e)),
         };
@@ -586,20 +681,18 @@ pub fn upload(
         }
         drop(remote_file);
         checkpoint(app, registry, &flags, &id, done, total)?;
+        meter.tick(done, registry, true);
 
-        if existing_perm.is_some() {
-            sftp.unlink(Path::new(remote_path)).map_err(|e| sftp_error(&format!("replace {remote_path}"), &e))?;
-        }
-        sftp.rename(Path::new(&tmp_remote), Path::new(remote_path), None)
-            .map_err(|e| sftp_error(&format!("rename into {remote_path}"), &e))?;
-        let perm = existing_perm.unwrap_or(local_mode(&meta) as u32);
+        let sha = hex::encode(hasher.finalize());
+        let verdict = check_remote(conn, &tmp_remote, done, opts, &sha);
+        record_verdict(registry, &id, &verdict);
+        checkpoint(app, registry, &flags, &id, done, total)?;
+        commit_upload(conn, &sftp, &tmp_remote, remote_path, existing_perm.is_some(), &sha, &verdict)?;
+        let perm = existing_perm.flatten().unwrap_or(local_mode(&meta) as u32);
         let _ = sftp.setstat(
             Path::new(remote_path),
             ssh2::FileStat { size: None, uid: None, gid: None, perm: Some(perm), atime: None, mtime: None },
         );
-        meter.tick(done, registry, true);
-        let sha = hex::encode(hasher.finalize());
-        verify_remote(conn, registry, &id, remote_path, &sha, done, opts)?;
         Ok((done, sha))
     })();
 
@@ -624,7 +717,7 @@ pub fn download(
     let sftp = conn.sftp()?;
     let st = sftp.stat(Path::new(remote_path)).map_err(|e| sftp_error(&format!("stat {remote_path}"), &e))?;
     if st.is_dir() {
-        return Err(PylonError::Transfer(format!("{remote_path} is a folder — use folder download")));
+        return Err(PylonError::Transfer(format!("{remote_path} is a folder, use folder download")));
     }
     let total = st.size.unwrap_or(0);
     let remote_mtime = st.mtime.unwrap_or(0);
@@ -693,14 +786,16 @@ pub fn download(
         drop(local_file);
         if done < total {
             return Err(PylonError::Transfer(format!(
-                "{remote_path} ended early ({done} of {total} bytes) — it may have been truncated on the server"
+                "{remote_path} ended early ({done} of {total} bytes). It may have been truncated on the server"
             )));
         }
         checkpoint(app, registry, &flags, &id, done, total)?;
         let sha = hex::encode(hasher.finalize());
-        if let Err(e) = verify_remote(conn, registry, &id, remote_path, &sha, done, opts) {
+        let verdict = check_remote(conn, remote_path, done, opts, &sha);
+        record_verdict(registry, &id, &verdict);
+        if let Verdict::Mismatch(remote_sha) = &verdict {
             let _ = std::fs::remove_file(&tmp_local);
-            return Err(e);
+            return Err(mismatch_error(&sha, remote_sha, "Your local file was not replaced."));
         }
 
         std::fs::rename(&tmp_local, &final_local)
@@ -718,4 +813,111 @@ pub fn download(
         let _ = std::fs::remove_file(&tmp_local);
     }
     conclude(app, registry, &flags, &id, result, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pylon-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn record(id: &str, session: &str, state: TransferState) -> TransferRecord {
+        let opts = TransferOpts::new(false, None, None);
+        let mut r = new_record(id, session, TransferDirection::Upload, "/l", "/r", 10, 0, &opts);
+        r.state = state;
+        r
+    }
+
+    #[test]
+    fn disconnect_releases_a_paused_transfer() {
+        let reg = TransferRegistry::new();
+        let flags = reg.register(record("a", "s1", TransferState::Paused));
+        let other = reg.register(record("b", "s2", TransferState::Paused));
+        reg.pause("a");
+        reg.pause("b");
+        let waiter = {
+            let f = flags.clone();
+            std::thread::spawn(move || {
+                wait_while_paused(&f);
+                f.aborted()
+            })
+        };
+        reg.abort_session("s1", ABORT_DISCONNECTED);
+        let reason = waiter.join().unwrap();
+        assert_eq!(reason.as_deref(), Some(ABORT_DISCONNECTED));
+        assert!(!flags.is_cancelled());
+        assert!(other.is_paused());
+        reg.cancel("b");
+    }
+
+    #[test]
+    fn abort_stops_the_session_batches_only() {
+        let reg = TransferRegistry::new();
+        let (_, mine) = reg.new_batch("s1");
+        let (_, theirs) = reg.new_batch("s2");
+        reg.abort_session("s1", ABORT_LOST);
+        assert!(mine.load(Ordering::Relaxed));
+        assert!(!theirs.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn abort_does_not_override_a_cancel() {
+        let reg = TransferRegistry::new();
+        let flags = reg.register(record("a", "s1", TransferState::Running));
+        reg.cancel("a");
+        reg.abort_session("s1", ABORT_LOST);
+        assert!(flags.is_cancelled());
+        assert!(flags.aborted().is_none());
+    }
+
+    #[test]
+    fn broken_image_is_never_uploaded_as_is() {
+        let d = scratch("strip");
+        let bad = d.join("photo.jpg");
+        std::fs::write(&bad, b"\xff\xd8\xff\xe1\x00\x10Exif\x00\x00GPSdata-not-a-real-jpeg").unwrap();
+        let e = strip_for_upload(&bad, std::fs::metadata(&bad).unwrap().len()).unwrap_err().to_string();
+        assert!(e.starts_with("Not uploaded"), "{e}");
+        assert!(e.contains("Strip metadata"), "{e}");
+
+        let big = d.join("scan.pdf");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(STRIP_MAX_BYTES + 1).unwrap();
+        let e = strip_for_upload(&big, STRIP_MAX_BYTES + 1).unwrap_err().to_string();
+        assert!(e.contains("over 256 MB"), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn forced_checksum_mismatch_leaves_the_server_copy_alone() {
+        let Some(conn) = crate::ssh::test_conn() else { return };
+        let d = scratch("verify");
+        let dst = d.join("site.tar");
+        let tmp = d.join(".site.tar.abc.pylon-part");
+        std::fs::write(&dst, b"the original").unwrap();
+        let payload = vec![7u8; (VERIFY_MIN_BYTES as usize) + 10];
+        std::fs::write(&tmp, &payload).unwrap();
+        let (dst_s, tmp_s) = (dst.to_string_lossy().into_owned(), tmp.to_string_lossy().into_owned());
+
+        let opts = TransferOpts::new(false, None, None);
+        let wrong = "0".repeat(64);
+        let verdict = check_remote(&conn, &tmp_s, payload.len() as u64, &opts, &wrong);
+        assert!(matches!(verdict, Verdict::Mismatch(_)));
+        let sftp = conn.sftp().unwrap();
+        let e = commit_upload(&conn, &sftp, &tmp_s, &dst_s, true, &wrong, &verdict).unwrap_err().to_string();
+        assert!(e.contains("not replaced"), "{e}");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"the original");
+        assert!(!tmp.exists());
+
+        std::fs::write(&tmp, &payload).unwrap();
+        let right = hex::encode(Sha256::digest(&payload));
+        let verdict = check_remote(&conn, &tmp_s, payload.len() as u64, &opts, &right);
+        assert!(matches!(verdict, Verdict::Match(_)));
+        commit_upload(&conn, &sftp, &tmp_s, &dst_s, true, &right, &verdict).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

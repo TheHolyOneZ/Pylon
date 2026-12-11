@@ -40,6 +40,21 @@ impl Credential {
     pub fn redacted(&self) -> Credential {
         Credential { password: None, private_key: None, key_passphrase: None, ..self.clone() }
     }
+
+    pub fn secret(&self) -> CredentialSecret {
+        CredentialSecret {
+            password: self.password.clone(),
+            private_key: self.private_key.clone(),
+            key_passphrase: self.key_passphrase.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CredentialSecret {
+    pub password: Option<String>,
+    pub private_key: Option<String>,
+    pub key_passphrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -175,7 +190,7 @@ impl Vault {
         let mut inner = self.inner.write().unwrap();
         let path = inner.vault_path.clone();
         if !path.exists() {
-            return Err(PylonError::Vault("No vault exists for this profile yet — create one first".into()));
+            return Err(PylonError::Vault("No vault exists for this profile yet. Create one first".into()));
         }
         let data = std::fs::read_to_string(&path).map_err(|e| PylonError::Vault(format!("Read vault: {e}")))?;
         let value: serde_json::Value = serde_json::from_str(&data)
@@ -194,7 +209,7 @@ impl Vault {
                 for (id, sealed) in f.entries {
                     let bytes = B64.decode(sealed).map_err(|_| PylonError::Vault(format!("Corrupted entry {id}")))?;
                     let plain = crypto::decrypt_with_key(&key, &bytes)
-                        .map_err(|_| PylonError::Vault(format!("Entry {id} failed to decrypt — vault may be damaged")))?;
+                        .map_err(|_| PylonError::Vault(format!("Entry {id} could not be decrypted. The vault may be damaged")))?;
                     let cred: Credential = serde_json::from_slice(&plain)?;
                     creds.insert(id, cred);
                 }
@@ -365,7 +380,7 @@ fn decrypt_legacy_entries(
         let plain = match crypto::decrypt(passphrase, &blob) {
             Ok(p) => p,
             Err(_) if i == 0 && entry_is_check => return Err(PylonError::Vault("Wrong passphrase".into())),
-            Err(_) => return Err(PylonError::Vault(format!("Entry {id} failed to decrypt — vault may be damaged"))),
+            Err(_) => return Err(PylonError::Vault(format!("Entry {id} could not be decrypted. The vault may be damaged"))),
         };
         let cred: Credential = serde_json::from_slice(&plain)?;
         out.insert(id, cred);
@@ -425,6 +440,27 @@ mod tests {
         v.unlock("correct horse").unwrap();
         assert_eq!(v.get_credential_with_secret(&id).unwrap().password.as_deref(), Some("pw"));
         assert!(v.list_credentials().unwrap()[0].password.is_none());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn secret_needs_an_unlocked_vault() {
+        let p = tmp_path("secret");
+        let v = Vault::new(p.clone());
+        v.create("correct horse").unwrap();
+        let mut c = cred("a");
+        c.auth_type = AuthType::PrivateKey;
+        c.password = None;
+        c.private_key = Some("/home/u/.ssh/id_ed25519".into());
+        c.key_passphrase = Some("kp".into());
+        let id = v.add_credential(c).unwrap();
+        let listed = v.list_credentials().unwrap();
+        assert_eq!(listed[0].secret(), CredentialSecret { password: None, private_key: None, key_passphrase: None });
+        let s = v.get_credential_with_secret(&id).unwrap().secret();
+        assert_eq!(s.private_key.as_deref(), Some("/home/u/.ssh/id_ed25519"));
+        assert_eq!(s.key_passphrase.as_deref(), Some("kp"));
+        v.lock();
+        assert!(v.get_credential_with_secret(&id).is_err());
         let _ = std::fs::remove_file(p);
     }
 

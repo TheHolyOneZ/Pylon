@@ -56,13 +56,13 @@ export function LockPasswordProvider({ children }: { children: React.ReactNode }
         <Modal onClose={() => finish(false)} title={opts.title ?? "Confirm with app password"} icon={<Lock size={15} />} width={380}>
           <form onSubmit={confirm}>
             <ModalBody>
-              <p className="mb-3 text-[13px] text-slate-400">{opts.description ?? "Enter your app lock password to continue."}</p>
+              <p className="mb-3 text-sm text-fg-2">{opts.description ?? "Enter your app lock password to continue."}</p>
               <Field error={error || null}>
                 <Input autoFocus type="password" value={pw} onChange={(e) => { setPw(e.target.value); setError(""); }} placeholder="App password" />
               </Field>
             </ModalBody>
             <ModalFooter>
-              <Button type="button" variant="ghost" onClick={() => finish(false)}>Cancel</Button>
+              <Button type="button" variant="quiet" onClick={() => finish(false)}>Cancel</Button>
               <Button type="submit" variant="primary" disabled={!pw || busy}>{busy ? "Checking…" : "Confirm"}</Button>
             </ModalFooter>
           </form>

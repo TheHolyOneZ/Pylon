@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.3.1] — 10.12.2026
+
+Safer uploads and sync writes, clearer host key prompts, and a new look built around the line between your machine and the server.
+
+### Fixed — data safety
+- An upload whose SHA-256 didn't match used to replace the file on the server anyway and only fail afterwards, so the good copy was gone. The check now runs on the temporary file first: on a mismatch the server copy stays as it was and the broken partial is removed.
+- Replacing a file deleted the old one first and renamed the new one in second, so a dropped connection in between left no file at all. Uploads and sync now swap atomically on OpenSSH servers, and elsewhere keep the old file as a backup until the new one is in place (it is put back if the swap fails).
+- Sync watchers reset the mode of every file they replaced to 0644, so a 0600 `.env` or a 0755 script lost its permissions on the first sync. Replaced files now keep their mode, and the temporary file is no longer world-readable.
+- With Strip metadata on, a file that couldn't be cleaned, or one over 256 MB, was uploaded with its EXIF and GPS data and only a log line said so. It is now not uploaded, and the transfer row, the sync watcher and the activity log say why.
+- A paused transfer kept waiting after you disconnected, holding the connection open and showing Paused forever. Disconnecting or losing the connection now stops it with a clear message, keeps the partial file, and Retry continues from there.
+
+### Fixed — security
+- A server you already trust that suddenly showed a different key type (an ecdsa key when you saved ed25519) was treated as brand new: Ask said "first time you connect" and Accept new trusted it silently. It now gets its own warning that names both key types, and it always asks, whatever the policy. Pylon also asks the server for the key types already in known_hosts first.
+- Accept new never saved the key it accepted, so a later key change could not be noticed for those servers. The first key is now written to known_hosts.
+
+### Changed — interface
+- A new look: every transfer is drawn as a line between your machine and the server that carries current while it runs, breaks where it failed and turns quiet when it's done, and the title bar's edge shows the total.
+- One accent colour, five themes (Dusk, Daylight, Copper, Blackout, High contrast) or Match the system, and a Motion setting. Daylight is the first light theme.
+- New type: Instrument Sans for the interface, Saira for titles, JetBrains Mono for paths and fingerprints.
+- The sidebar folds into an icon rail below 1100 px, and long paths fold into "…" plus the last folder, so the 900 × 600 minimum window no longer clips.
+- The Sync view and its watcher dialogs use the same controls as the rest of the app. Escape closes the dialogs and keyboard focus stays inside them.
+- Settings are plain rows with one sentence each. About lists the real versions and every shortcut from the same table the app uses (it said "Ctrl + D" for disconnect, which is Ctrl+Shift+D, and showed Ctrl on macOS).
+- Finished transfers that couldn't be checked now say "Not verified" with the reason, instead of just "Done".
+- Deleting a snippet can be undone from the toast.
+- The + next to the connection tabs now lists your sidebar servers and ZVault servers, and New connection. Before, it only opened the dialog for typing in a host. Every server still opens in its own tab.
+- ZVault can show a saved password, key or key passphrase while you edit an entry. Click the eye in the field.
+- Copy to sidebar, in ZVault and in the right-click menu of a ZVault server, puts that server in the sidebar so it connects without the vault passphrase. The dialog says what is stored there without encryption before anything is copied.
+- The title bar, the About page and the lock screen show the Pylon app icon again.
+- New screenshots in the README.
+
 ## [0.3.0] — 31.10.2026
 
 ### Fixed — data safety

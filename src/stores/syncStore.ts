@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { listSyncs } from "../lib/tauri";
 import { PersistedWatcherConfig, SyncConfig, SyncConfirmRequest, SyncRule } from "../types";
+import { useActivityStore } from "./activityStore";
 
 export interface SyncEventEntry {
   id: string;
@@ -113,6 +114,7 @@ export const useSyncStore = create<SyncStore>((set) => ({
         "sync://error",
         (e) => {
           set((state) => ({ errors: { ...state.errors, [e.payload.sync_id]: e.payload.reason } }));
+          useActivityStore.getState().add({ type: "error", message: `Sync ${e.payload.sync_label} could not upload a file`, detail: e.payload.reason });
         }
       ),
       listen<SyncConfirmRequest>(

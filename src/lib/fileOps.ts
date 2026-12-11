@@ -37,7 +37,7 @@ function summarise(kind: "Upload" | "Download", done: number, failed: string[], 
   if (failed.length) {
     toast.error(`${kind} finished with ${failed.length} error${failed.length > 1 ? "s" : ""}`, failed.slice(0, 3).join("\n"));
   } else if (done > 1 || skipped) {
-    toast.success(`${kind} complete`, `${done} item${done === 1 ? "" : "s"}${skipped ? ` · ${skipped} skipped` : ""}`);
+    toast.success(`${kind} complete`, `${done} ${done === 1 ? "item" : "items"}${skipped ? `, ${skipped} skipped` : ""}`);
   }
 }
 
@@ -55,7 +55,7 @@ export async function uploadItems(sessionId: string, items: Item[], remoteDir: s
     try {
       if (it.is_dir) {
         const r = await api.uploadDirectory(sessionId, it.path, it.dest, strip);
-        if (r.failed) failed.push(`${it.name}: ${r.failed} file(s) failed — ${r.errors[0] ?? ""}`);
+        if (r.failed) failed.push(`${it.name}: ${r.failed} of ${r.total_files} failed. ${r.errors[0] ?? ""}`);
       } else {
         await api.uploadFile(sessionId, it.path, it.dest, strip);
       }
@@ -83,7 +83,7 @@ export async function downloadItems(sessionId: string, items: Item[], localDir: 
     try {
       if (it.is_dir) {
         const r = await api.downloadDirectory(sessionId, it.path, it.dest);
-        if (r.failed) failed.push(`${it.name}: ${r.failed} file(s) failed — ${r.errors[0] ?? ""}`);
+        if (r.failed) failed.push(`${it.name}: ${r.failed} of ${r.total_files} failed. ${r.errors[0] ?? ""}`);
       } else {
         await api.downloadFile(sessionId, it.path, it.dest);
       }
@@ -127,7 +127,7 @@ export async function moveItems(pane: "local" | "remote", sessionId: string | nu
       fs.refreshRemote(sessionId);
       if (errors.length) throw new Error(errors.join("\n"));
     }
-    toast.success("Moved", `${movable.length} item${movable.length > 1 ? "s" : ""} → ${targetDir.split("/").pop() || targetDir}`);
+    toast.success("Moved", `${movable.length} ${movable.length > 1 ? "items" : "item"} to ${targetDir.split("/").pop() || targetDir}`);
   } catch (e) {
     toast.error("Move failed", errMsg(e));
   }

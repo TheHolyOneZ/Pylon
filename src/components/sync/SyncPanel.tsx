@@ -1,763 +1,354 @@
-import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { useFileStore } from "../../stores/fileStore";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-  AlertTriangle, ArrowLeft, Check, ChevronDown, EyeOff, FolderOpen, FolderSync,
-  Lock, Pencil, Plus, RefreshCw, Server, Shield, Trash2, WifiOff, X, Zap,
-} from "lucide-react";
+import { AlertTriangle, ChevronDown, FolderOpen, Pencil, Plus, RefreshCw, Square, X } from "lucide-react";
+import { useFileStore } from "../../stores/fileStore";
 import { useConnectionStore } from "../../stores/connectionStore";
-import { useSyncStore } from "../../stores/syncStore";
-import { SyncConfig, SyncConfirmRequest, SyncRule } from "../../types";
+import { useSyncStore, SyncEventEntry } from "../../stores/syncStore";
+import { PersistedWatcherConfig, SyncConfig, SyncConfirmRequest, SyncRule } from "../../types";
 import * as api from "../../lib/tauri";
-import { errMsg } from "../../lib/format";
+import { errMsg, formatBytes } from "../../lib/format";
 import { toast } from "../../stores/toastStore";
+import { Button, Callout, EmptyState, Field, IconButton, Input, Modal, ModalBody, ModalFooter, Select, SettingRow, Switch } from "../ui/primitives";
 
 const RULES: { value: SyncRule; label: string; desc: string }[] = [
-  {
-    value: "always_overwrite",
-    label: "Always overwrite",
-    desc: "Upload all changes; overwrite existing remote files unconditionally.",
-  },
-  {
-    value: "new_files_only",
-    label: "New files only",
-    desc: "Only upload files that don't yet exist on the remote. Never overwrite.",
-  },
-  {
-    value: "update_existing_only",
-    label: "Update existing only",
-    desc: "Only overwrite remote files that already exist. Skip new local files.",
-  },
-  {
-    value: "confirm_on_overwrite",
-    label: "Confirm on overwrite",
-    desc: "New files upload silently. Ask before overwriting or deleting existing files.",
-  },
-  {
-    value: "confirm_all",
-    label: "Confirm everything",
-    desc: "Ask before every upload, overwrite, and deletion.",
-  },
+  { value: "always_overwrite", label: "Always overwrite", desc: "Upload every change and replace the copy on the server." },
+  { value: "new_files_only", label: "New files only", desc: "Upload files the server doesn't have yet. Never replace one." },
+  { value: "update_existing_only", label: "Update existing only", desc: "Replace files that already exist on the server. Skip new ones." },
+  { value: "confirm_on_overwrite", label: "Ask before replacing", desc: "Upload new files right away. Ask before replacing or deleting one." },
+  { value: "confirm_all", label: "Ask every time", desc: "Ask before every upload, replacement and deletion." },
 ];
 
-function ruleLabel(r: SyncRule) {
-  return RULES.find((x) => x.value === r)?.label ?? r;
+const RULE_OPTIONS = RULES.map((r) => ({ value: r.value, label: r.label, hint: r.desc }));
+
+const EVENT_LABEL: Record<string, string> = {
+  modified: "Uploaded",
+  created: "Folder created",
+  deleted: "Deleted",
+  error: "Failed",
+  skipped: "Skipped",
+  protected: "Protected",
+  size_limit: "Too large",
+  dry_run_upload: "Would upload",
+  dry_run_delete: "Would delete",
+};
+
+function WatchLine({ tone, dashed }: { tone: "live" | "idle" | "danger" | "warn"; dashed?: boolean }) {
+  const stroke = { live: "rgb(var(--c-accent))", idle: "rgb(var(--c-fg-4))", danger: "rgb(var(--c-danger))", warn: "rgb(var(--c-warn))" }[tone];
+  return (
+    <svg width="34" height="12" viewBox="0 0 34 12" className="shrink-0 text-fg-3" aria-hidden>
+      <path d="M3 4v7M1 11h4M31 4v7M29 11h4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" fill="none" />
+      <path d="M3 4 Q17 8.5 31 4" stroke={stroke} strokeWidth="1.4" fill="none" strokeDasharray={dashed ? "2 2" : undefined} strokeLinecap="round" />
+    </svg>
+  );
 }
 
-interface RulePickerProps {
-  value: SyncRule;
-  onChange: (r: SyncRule) => void;
-  compact?: boolean;
+interface WatcherForm {
+  label: string;
+  localRoot: string;
+  remoteRoot: string;
+  rule: SyncRule;
+  stripMetadata: boolean;
+  protectedPatterns: string;
+  maxFileSizeKb: string;
+  syncDeletes: boolean;
+  dryRun: boolean;
+  initialSyncOnly: boolean;
+  keepOnDisconnect: boolean;
 }
 
-function RulePicker({ value, onChange, compact = false }: RulePickerProps) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const [dropPos, setDropPos] = useState({ top: 0, left: 0, width: 0 });
+function formFrom(sync?: SyncConfig): WatcherForm {
+  const fs = useFileStore.getState();
+  return {
+    label: sync?.label ?? "",
+    localRoot: sync?.local_root ?? fs.localPath,
+    remoteRoot: sync?.remote_root ?? (fs.remotePath || "/"),
+    rule: sync?.rule ?? "always_overwrite",
+    stripMetadata: sync?.strip_metadata ?? false,
+    protectedPatterns: (sync?.protected_patterns ?? []).join("\n"),
+    maxFileSizeKb: sync?.max_file_size_kb != null ? String(sync.max_file_size_kb) : "",
+    syncDeletes: sync?.sync_deletes ?? false,
+    dryRun: sync?.dry_run ?? false,
+    initialSyncOnly: sync?.initial_sync_only ?? false,
+    keepOnDisconnect: sync?.keep_on_disconnect ?? false,
+  };
+}
 
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      const target = e.target as Node;
-      const inContainer = containerRef.current?.contains(target) ?? false;
-      const inDropdown = dropdownRef.current?.contains(target) ?? false;
-      if (!inContainer && !inDropdown) setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
+function lastSegment(p: string) {
+  const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.at(-1) ?? "";
+}
 
-  function handleToggle() {
-    if (!open && btnRef.current) {
-      const rect = btnRef.current.getBoundingClientRect();
-      setDropPos({ top: rect.bottom + 4, left: rect.left, width: rect.width });
+function WatcherModal({ sync, sessionId, onClose, onSaved }: { sync?: SyncConfig; sessionId: string; onClose: () => void; onSaved: (cfg: SyncConfig) => void }) {
+  const editing = !!sync;
+  const [f, setF] = useState<WatcherForm>(() => formFrom(sync));
+  const [more, setMore] = useState(() => !!sync && (sync.protected_patterns?.length > 0 || !!sync.max_file_size_kb || sync.sync_deletes || sync.dry_run || sync.initial_sync_only));
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const set = <K extends keyof WatcherForm>(k: K, v: WatcherForm[K]) => setF((s) => ({ ...s, [k]: v }));
+  const rule = RULES.find((r) => r.value === f.rule);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!f.localRoot.trim() || !f.remoteRoot.trim()) {
+      setError("Pick a local folder and a server folder.");
+      return;
     }
-    setOpen((v) => !v);
+    const maxKb = f.maxFileSizeKb.trim() ? parseInt(f.maxFileSizeKb.trim(), 10) || null : null;
+    setLoading(true);
+    setError("");
+    try {
+      const config = await api.startSync({
+        ...(editing ? { replaceId: sync!.id, keepOnDisconnect: f.keepOnDisconnect } : {}),
+        sessionId,
+        localRoot: f.localRoot.trim(),
+        remoteRoot: f.remoteRoot.trim(),
+        label: f.label.trim() || lastSegment(f.localRoot) || "Sync",
+        stripMetadata: f.stripMetadata,
+        rule: f.rule,
+        protectedPatterns: f.protectedPatterns.split("\n").map((l) => l.trim()).filter(Boolean),
+        dryRun: f.dryRun,
+        maxFileSizeKb: maxKb,
+        syncDeletes: f.syncDeletes,
+        initialSyncOnly: f.initialSyncOnly,
+        ...(editing
+          ? { preserveTimestamps: sync!.preserve_timestamps, mirrorPermissions: sync!.mirror_permissions, excludePatterns: sync!.exclude_patterns }
+          : {}),
+      });
+      onSaved(config);
+      onClose();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={handleToggle}
-        className={`flex items-center gap-1.5 rounded-lg border transition-colors
-          ${compact
-            ? "px-2 py-1 text-[10px] bg-void-700 border-void-500 text-slate-300 hover:border-void-400"
-            : "w-full px-3 py-2 text-sm bg-void-800 border-void-500 text-slate-200 hover:border-pylon-cyan/40"
-          }`}
-      >
-        <span className="flex-1 text-left">{ruleLabel(value)}</span>
-        <ChevronDown size={compact ? 9 : 12} className={`transition-transform shrink-0 ${open ? "rotate-180" : ""}`} />
-      </button>
-
-      {open && createPortal(
-        <div
-          ref={dropdownRef}
-          style={{
-            position: "fixed",
-            top: dropPos.top,
-            left: dropPos.left,
-            minWidth: Math.max(dropPos.width, 260),
-            zIndex: 9999,
-          }}
-          className="bg-void-800 border border-void-500 rounded-xl shadow-2xl overflow-hidden"
-        >
-          {RULES.map((r) => (
-            <button
-              key={r.value}
-              type="button"
-              onClick={() => { onChange(r.value); setOpen(false); }}
-              className={`w-full text-left px-3 py-2.5 transition-colors flex items-start gap-2.5
-                ${r.value === value ? "bg-pylon-cyan/8 text-pylon-cyan" : "hover:bg-void-700 text-slate-300"}`}
+    <Modal
+      onClose={onClose}
+      title={editing ? `Edit ${sync!.label}` : "Add a sync watcher"}
+      subtitle={editing ? "Saving stops this watcher and starts it again with the new settings." : "Pylon watches the local folder and uploads each change to the server folder as you save."}
+    >
+      <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+        <ModalBody className="space-y-4">
+          <Field label="Name" hint="Shown in the watcher list. Leave it empty to use the folder name.">
+            <Input value={f.label} onChange={(e) => set("label", e.target.value)} placeholder={lastSegment(f.localRoot) || "site"} data-autofocus />
+          </Field>
+          <div className="grid grid-cols-[1fr_auto] items-end gap-1.5">
+            <Field label="Local folder">
+              <Input mono value={f.localRoot} onChange={(e) => set("localRoot", e.target.value)} placeholder="/home/you/projects/site/dist" />
+            </Field>
+            <IconButton
+              className="h-8 w-8 bg-raised shadow-ring"
+              title="Choose a folder"
+              aria-label="Choose a folder"
+              onClick={async () => {
+                const d = await openDialog({ directory: true, multiple: false, defaultPath: f.localRoot || undefined }).catch(() => null);
+                if (typeof d === "string") set("localRoot", d);
+              }}
             >
-              <div className={`w-3.5 h-3.5 mt-0.5 rounded-full border-2 shrink-0 flex items-center justify-center
-                ${r.value === value ? "border-pylon-cyan bg-pylon-cyan" : "border-void-400"}`}>
-                {r.value === value && <div className="w-1.5 h-1.5 rounded-full bg-void-900" />}
-              </div>
-              <div>
-                <div className="text-xs font-medium">{r.label}</div>
-                <div className="text-[10px] text-slate-600 mt-0.5">{r.desc}</div>
-              </div>
+              <FolderOpen size={14} />
+            </IconButton>
+          </div>
+          <Field label="Server folder">
+            <Input mono value={f.remoteRoot} onChange={(e) => set("remoteRoot", e.target.value)} placeholder="/var/www/site" />
+          </Field>
+          <Field label="When a file changes" hint={rule?.desc}>
+            <Select value={f.rule} onChange={(v) => set("rule", v)} options={RULE_OPTIONS} label="When a file changes" />
+          </Field>
+          <div>
+            <SettingRow label="Strip metadata" hint="Remove EXIF, GPS and document details from images and PDFs before they go up. A file that can't be cleaned is not uploaded.">
+              <Switch checked={f.stripMetadata} onChange={(v) => set("stripMetadata", v)} label="Strip metadata" />
+            </SettingRow>
+            {editing && (
+              <SettingRow label="Keep syncing when disconnected" hint="Changes wait while the server is away and go up when ZVault reconnects it.">
+                <Switch checked={f.keepOnDisconnect} onChange={(v) => set("keepOnDisconnect", v)} label="Keep syncing when disconnected" />
+              </SettingRow>
+            )}
+          </div>
+
+          <div>
+            <button
+              type="button"
+              aria-expanded={more}
+              onClick={() => setMore((v) => !v)}
+              className="-ml-1 flex items-center gap-1.5 rounded-xs px-1 py-0.5 text-xs font-medium text-fg-2 transition-colors duration-ui hover:text-fg"
+            >
+              <ChevronDown size={13} className={`transition-transform duration-ui ease-settle ${more ? "rotate-180" : ""}`} />
+              More options
             </button>
-          ))}
-        </div>,
-        document.body
+            <AnimatePresence initial={false}>
+              {more && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
+                >
+                  <div className="space-y-4 pt-3">
+                    <Field label="Protected paths" hint="Gitignore patterns relative to the server folder, one per line. Matching paths are never uploaded, replaced or deleted.">
+                      <textarea
+                        value={f.protectedPatterns}
+                        onChange={(e) => set("protectedPatterns", e.target.value)}
+                        rows={3}
+                        spellCheck={false}
+                        placeholder={".env\nuploads/\n*.secret"}
+                        className="field resize-y font-mono text-xs"
+                      />
+                    </Field>
+                    <Field label="Largest file to sync" hint="Bigger files are skipped and logged. Leave it empty for no limit.">
+                      <div className="flex items-center gap-2">
+                        <Input type="number" min={1} value={f.maxFileSizeKb} onChange={(e) => set("maxFileSizeKb", e.target.value)} placeholder="10240" className="tabular !w-32" />
+                        <span className="text-xs text-fg-3">KB</span>
+                      </div>
+                    </Field>
+                    <div>
+                      <SettingRow label="Mirror deletions" hint="When you delete a local file, delete it on the server too.">
+                        <Switch checked={f.syncDeletes} onChange={(v) => set("syncDeletes", v)} label="Mirror deletions" />
+                      </SettingRow>
+                      <SettingRow label="Dry run" hint="Log what would be uploaded or deleted, and change nothing on the server.">
+                        <Switch checked={f.dryRun} onChange={(v) => set("dryRun", v)} label="Dry run" />
+                      </SettingRow>
+                      <SettingRow label="Stop after the first sync" hint="Upload the folder once, then stop watching.">
+                        <Switch checked={f.initialSyncOnly} onChange={(v) => set("initialSyncOnly", v)} label="Stop after the first sync" />
+                      </SettingRow>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {error && <Callout tone="danger" icon={<AlertTriangle size={13} />}>{error}</Callout>}
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="quiet" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" loading={loading}>
+            {editing ? "Save and restart" : "Start watching"}
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}
+
+function ConfirmRow({ req, onDecide }: { req: SyncConfirmRequest; onDecide: (requestId: string, approved: boolean) => void }) {
+  const verb: Record<string, string> = { overwrite: "Replace", new_file: "Upload", delete: "Delete", sync: "Sync" };
+  const action = verb[req.reason] ?? "Sync";
+  return (
+    <motion.div
+      initial={{ opacity: 0, height: 0 }}
+      animate={{ opacity: 1, height: "auto" }}
+      exit={{ opacity: 0, height: 0 }}
+      transition={{ duration: 0.16 }}
+      className="overflow-hidden border-b border-line-1 bg-warn/[0.06]"
+    >
+      <div className="flex items-center gap-3 px-4 py-2">
+        <AlertTriangle size={13} className="shrink-0 text-warn" />
+        <p className="min-w-0 flex-1 truncate text-xs text-fg-2">
+          {req.sync_label} wants to {action.toLowerCase()} <span className="font-mono text-fg">{req.rel_path}</span>
+        </p>
+        <Button size="sm" variant="quiet" onClick={() => onDecide(req.request_id, false)}>Skip</Button>
+        <Button size="sm" variant={req.reason === "delete" ? "danger" : "secondary"} onClick={() => onDecide(req.request_id, true)}>{action}</Button>
+      </div>
+    </motion.div>
+  );
+}
+
+function WatcherRow({
+  s, selected, error, pending, onSelect, onEdit, onStop,
+}: {
+  s: SyncConfig; selected: boolean; error?: string; pending: number; onSelect: () => void; onEdit: () => void; onStop: () => void;
+}) {
+  const tone = error ? "danger" : pending ? "warn" : s.active ? "live" : "idle";
+  const notes = [
+    s.dry_run && "Dry run",
+    s.keep_on_disconnect && "Keeps syncing offline",
+    s.strip_metadata && "Strips metadata",
+    !s.active && "Finished",
+  ].filter(Boolean) as string[];
+  return (
+    <div className={`group relative rounded-sm px-2.5 py-2 transition-colors duration-ui ${selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--line-1)]" : "hover:bg-hover"}`}>
+      <button type="button" aria-pressed={selected} aria-label={`Show ${s.label}`} onClick={onSelect} className="absolute inset-0 rounded-sm" />
+      <div className="pointer-events-none relative flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{s.label}</span>
+        {pending > 0 && <span className="tabular rounded-full bg-warn/15 px-1.5 text-2xs font-semibold leading-[17px] text-warn">{pending} to confirm</span>}
+        <div className="pointer-events-auto flex shrink-0 items-center opacity-70 transition-opacity duration-ui group-hover:opacity-100 focus-within:opacity-100">
+          <IconButton className="h-6 w-6" title="Edit watcher" aria-label={`Edit ${s.label}`} onClick={(e) => { e.stopPropagation(); onEdit(); }}>
+            <Pencil size={12} />
+          </IconButton>
+          <IconButton className="h-6 w-6" tone="danger" title="Stop watching" aria-label={`Stop ${s.label}`} onClick={(e) => { e.stopPropagation(); onStop(); }}>
+            <Square size={11} />
+          </IconButton>
+        </div>
+      </div>
+      <div className="pointer-events-none relative mt-1 flex min-w-0 items-center gap-1.5 font-mono text-2xs text-fg-3">
+        <span className="min-w-0 truncate" title={s.local_root}>{s.local_root}</span>
+        <WatchLine tone={tone} dashed={s.dry_run || !s.active} />
+        <span className="min-w-0 shrink-[2] truncate" title={s.remote_root}>{s.remote_root}</span>
+      </div>
+      {error ? (
+        <p className="pointer-events-none relative mt-1 line-clamp-2 text-2xs text-danger" title={error}>{error}</p>
+      ) : (
+        <p className="tabular pointer-events-none relative mt-1 flex flex-wrap gap-x-3 text-2xs text-fg-3">
+          <span>{s.events_processed} {s.events_processed === 1 ? "change" : "changes"}</span>
+          {s.bytes_synced > 0 && <span>{formatBytes(s.bytes_synced)}</span>}
+          {notes.map((n) => <span key={n}>{n}</span>)}
+        </p>
       )}
     </div>
   );
 }
 
-interface AddWatcherModalProps {
-  onClose: () => void;
-  onAdd: (cfg: SyncConfig) => void;
-  sessionId: string;
-}
-
-function AddWatcherModal({ onClose, onAdd, sessionId }: AddWatcherModalProps) {
-  const [localRoot, setLocalRoot] = useState(() => useFileStore.getState().localPath);
-  const [remoteRoot, setRemoteRoot] = useState(() => useFileStore.getState().remotePath || "/");
-  const [label, setLabel] = useState("My Sync");
-  const [stripMetadata, setStripMetadata] = useState(false);
-  const [rule, setRule] = useState<SyncRule>("always_overwrite");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [protectedPatternsRaw, setProtectedPatternsRaw] = useState("");
-  const [dryRun, setDryRun] = useState(false);
-  const [maxFileSizeKbRaw, setMaxFileSizeKbRaw] = useState("");
-  const [syncDeletes, setSyncDeletes] = useState(false);
-  const [initialSyncOnly, setInitialSyncOnly] = useState(false);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!localRoot.trim() || !remoteRoot.trim()) {
-      setError("Both local and remote paths are required.");
-      return;
-    }
-    const protectedPatterns = protectedPatternsRaw
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const maxFileSizeKb = maxFileSizeKbRaw.trim()
-      ? parseInt(maxFileSizeKbRaw.trim(), 10) || null
-      : null;
-
-    setLoading(true);
-    setError("");
-    try {
-      const config = await api.startSync({
-        sessionId,
-        localRoot: localRoot.trim(),
-        remoteRoot: remoteRoot.trim(),
-        label: label.trim() || "Sync",
-        stripMetadata,
-        rule,
-        protectedPatterns,
-        dryRun,
-        maxFileSizeKb,
-        syncDeletes,
-        initialSyncOnly,
-      });
-      onAdd(config);
-      onClose();
-    } catch (e: any) {
-      setError(errMsg(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
+function SuspendedRow({ s, onRemove }: { s: PersistedWatcherConfig; onRemove: () => void }) {
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[300] flex items-center justify-center bg-black/60 backdrop-blur-sm"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <motion.div
-        initial={{ scale: 0.95, y: 10 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.95, y: 10 }}
-        className="bg-void-900 border border-void-600 rounded-xl shadow-2xl w-[480px] max-w-[92vw] flex flex-col max-h-[90vh]"
-      >
-        <div className="flex items-center gap-3 px-5 py-4 bg-void-800 border-b border-void-600 shrink-0 rounded-t-xl">
-          <FolderSync size={16} className="text-pylon-cyan" />
-          <span className="text-sm font-semibold text-slate-200">Add Sync Watcher</span>
-          <div className="flex-1" />
-          <button
-            onClick={onClose}
-            className="p-1 rounded hover:bg-void-700 text-slate-500 hover:text-slate-300 transition-colors"
-          >
-            <X size={14} />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
-          <div className="space-y-1.5">
-            <label className="text-[11px] text-slate-400 uppercase tracking-widest">Label</label>
-            <input
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="My Sync"
-              className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder-slate-600 outline-none focus:border-pylon-cyan/50 transition-colors"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                <FolderOpen size={10} /> Local Root
-              </label>
-              <div className="flex gap-1.5">
-              <input
-                value={localRoot}
-                onChange={(e) => setLocalRoot(e.target.value)}
-                placeholder="/home/user/project"
-                className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-600 outline-none focus:border-pylon-cyan/50 transition-colors font-mono"
-              />
-              <button
-                type="button"
-                title="Choose folder"
-                onClick={async () => {
-                  const d = await openDialog({ directory: true, multiple: false, defaultPath: localRoot || undefined }).catch(() => null);
-                  if (typeof d === "string") setLocalRoot(d);
-                }}
-                className="shrink-0 rounded-lg border border-void-500 px-2 text-slate-400 hover:bg-void-700 hover:text-slate-100"
-              >
-                <FolderOpen size={13} />
-              </button>
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                <Server size={10} /> Remote Root
-              </label>
-              <input
-                value={remoteRoot}
-                onChange={(e) => setRemoteRoot(e.target.value)}
-                placeholder="/var/www/project"
-                className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-600 outline-none focus:border-pylon-violet/50 transition-colors font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] text-slate-400 uppercase tracking-widest">Sync Rule</label>
-            <RulePicker value={rule} onChange={setRule} />
-            <p className="text-[10px] text-slate-600">
-              {RULES.find((r) => r.value === rule)?.desc}
-            </p>
-          </div>
-
-          <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-amber/30 transition-colors">
-            <div
-              onClick={() => setStripMetadata((v) => !v)}
-              className={`relative w-8 h-4 rounded-full transition-colors shrink-0 ${stripMetadata ? "bg-pylon-amber" : "bg-void-600"}`}
-            >
-              <div className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-all ${stripMetadata ? "left-[18px]" : "left-0.5"}`} />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                <Shield size={11} className="text-pylon-amber" />
-                Strip metadata on sync
-              </div>
-              <p className="text-[10px] text-slate-600 mt-0.5">Remove EXIF/location data before uploading</p>
-            </div>
-          </label>
-
-          <div className="border border-void-600 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAdvanced((v) => !v)}
-              className="w-full flex items-center gap-2 px-3 py-2 bg-void-800 hover:bg-void-750 text-slate-400 hover:text-slate-300 transition-colors text-[11px] uppercase tracking-widest"
-            >
-              <ChevronDown size={11} className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} />
-              Advanced Options
-            </button>
-
-            <AnimatePresence initial={false}>
-              {showAdvanced && (
-                <motion.div
-                  initial={{ height: 0 }}
-                  animate={{ height: "auto" }}
-                  exit={{ height: 0 }}
-                  className="overflow-hidden"
-                >
-                  <div className="p-3 space-y-3 bg-void-850 border-t border-void-600">
-
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                        <Lock size={9} className="text-pylon-red/70" />
-                        Protected Paths
-                      </label>
-                      <textarea
-                        value={protectedPatternsRaw}
-                        onChange={(e) => setProtectedPatternsRaw(e.target.value)}
-                        rows={3}
-                        placeholder={"uploads\nprivate/**\n*.secret"}
-                        className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-300 placeholder-slate-700 outline-none focus:border-pylon-red/40 transition-colors font-mono resize-none"
-                      />
-                      <p className="text-[10px] text-slate-600">
-                        Gitignore-style globs relative to Remote Root. Matching paths are never uploaded, overwritten, or deleted.
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] text-slate-400 uppercase tracking-widest">Max File Size (KB)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={maxFileSizeKbRaw}
-                        onChange={(e) => setMaxFileSizeKbRaw(e.target.value)}
-                        placeholder="Leave blank for no limit"
-                        className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-600 outline-none focus:border-pylon-cyan/50 transition-colors"
-                      />
-                      <p className="text-[10px] text-slate-600">Files larger than this will be skipped during sync.</p>
-                    </div>
-
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-red/30 transition-colors">
-                      <Toggle checked={syncDeletes} onChange={setSyncDeletes} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <Trash2 size={10} className="text-pylon-red/70" />
-                          Propagate deletions
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">
-                          When a local file is deleted, also delete it on the remote. Off by default.
-                        </p>
-                      </div>
-                    </label>
-
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-violet/30 transition-colors">
-                      <Toggle checked={dryRun} onChange={setDryRun} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <EyeOff size={10} className="text-pylon-violet" />
-                          Dry run mode
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">
-                          Log what would happen without actually transferring or deleting anything.
-                        </p>
-                      </div>
-                    </label>
-
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-amber/30 transition-colors">
-                      <Toggle checked={initialSyncOnly} onChange={setInitialSyncOnly} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <Zap size={10} className="text-pylon-amber" />
-                          Initial sync only
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">
-                          Stop watching automatically after the first batch of changes is synced.
-                        </p>
-                      </div>
-                    </label>
-
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {error && (
-            <p className="text-xs text-pylon-red bg-pylon-red/10 border border-pylon-red/20 rounded-lg px-3 py-2">{error}</p>
-          )}
-
-          <div className="flex gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 px-4 py-2 rounded-lg text-sm text-slate-400 border border-void-500 hover:bg-void-700 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex-1 px-4 py-2 rounded-lg text-sm font-medium bg-pylon-cyan/15 border border-pylon-cyan/30 text-pylon-cyan hover:bg-pylon-cyan/25 transition-colors disabled:opacity-50"
-            >
-              {loading ? "Starting…" : "Start Watcher"}
-            </button>
-          </div>
-        </form>
-      </motion.div>
-    </motion.div>
-  );
-}
-
-interface ConfirmBannerProps {
-  req: SyncConfirmRequest;
-  onDecide: (requestId: string, approved: boolean) => void;
-}
-
-function ConfirmBanner({ req, onDecide }: ConfirmBannerProps) {
-  const reasonLabel: Record<string, string> = {
-    overwrite: "overwrite",
-    new_file: "upload new file",
-    delete: "delete",
-    sync: "sync",
-  };
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: -6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      className="flex items-start gap-2.5 px-3 py-2.5 bg-pylon-amber/8 border-b border-pylon-amber/20"
-    >
-      <AlertTriangle size={12} className="text-pylon-amber shrink-0 mt-0.5" />
-      <div className="flex-1 min-w-0">
-        <p className="text-[11px] text-slate-300 truncate">
-          <span className="text-pylon-amber font-medium">{req.sync_label}</span>
-          {" — "}{reasonLabel[req.reason] ?? req.reason}{" "}
-          <span className="font-mono text-slate-400">{req.rel_path}</span>
-        </p>
+    <div className="group rounded-sm px-2.5 py-2 hover:bg-hover">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm text-fg-2">{s.label}</span>
+        <span className="shrink-0 text-2xs text-fg-3">Waiting</span>
+        <IconButton className="h-6 w-6" tone="danger" title="Remove watcher" aria-label={`Remove ${s.label}`} onClick={onRemove}>
+          <X size={12} />
+        </IconButton>
       </div>
-      <div className="flex items-center gap-1 shrink-0">
-        <button
-          onClick={() => onDecide(req.request_id, false)}
-          className="p-1 rounded hover:bg-void-600 text-slate-500 hover:text-pylon-red transition-colors"
-          title="Skip"
-        >
-          <X size={11} />
-        </button>
-        <button
-          onClick={() => onDecide(req.request_id, true)}
-          className="p-1 rounded bg-pylon-cyan/10 hover:bg-pylon-cyan/20 text-pylon-cyan transition-colors"
-          title="Approve"
-        >
-          <Check size={11} />
-        </button>
+      <div className="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-2xs text-fg-3">
+        <span className="min-w-0 truncate">{s.local_root}</span>
+        <WatchLine tone="idle" dashed />
+        <span className="min-w-0 truncate">{s.remote_root}</span>
       </div>
-    </motion.div>
+      <p className="mt-1 text-2xs text-fg-3">
+        Resumes when ZVault connects to <span className="font-mono">{s.expected_host}{s.expected_port !== 22 ? `:${s.expected_port}` : ""}</span>
+      </p>
+    </div>
   );
 }
 
-interface EditWatcherModalProps {
-  sync: SyncConfig;
-  sessionId: string;
-  onClose: () => void;
-  onUpdated: (cfg: SyncConfig) => void;
-}
-
-function EditWatcherModal({ sync, sessionId, onClose, onUpdated }: EditWatcherModalProps) {
-  const [label, setLabel] = useState(sync.label);
-  const [localRoot, setLocalRoot] = useState(sync.local_root);
-  const [remoteRoot, setRemoteRoot] = useState(sync.remote_root);
-  const [stripMetadata, setStripMetadata] = useState(sync.strip_metadata ?? false);
-  const [rule, setRule] = useState<SyncRule>(sync.rule ?? "always_overwrite");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [protectedPatternsRaw, setProtectedPatternsRaw] = useState(
-    (sync.protected_patterns ?? []).join("\n")
-  );
-  const [dryRun, setDryRun] = useState(sync.dry_run ?? false);
-  const [maxFileSizeKbRaw, setMaxFileSizeKbRaw] = useState(
-    sync.max_file_size_kb != null ? String(sync.max_file_size_kb) : ""
-  );
-  const [syncDeletes, setSyncDeletes] = useState(sync.sync_deletes ?? false);
-  const [initialSyncOnly, setInitialSyncOnly] = useState(sync.initial_sync_only ?? false);
-  const [keepOnDisconnect, setKeepOnDisconnect] = useState(sync.keep_on_disconnect ?? false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!localRoot.trim() || !remoteRoot.trim()) {
-      setError("Both local and remote paths are required.");
-      return;
-    }
-    const protectedPatterns = protectedPatternsRaw
-      .split("\n").map((l) => l.trim()).filter(Boolean);
-    const maxFileSizeKb = maxFileSizeKbRaw.trim()
-      ? parseInt(maxFileSizeKbRaw.trim(), 10) || null : null;
-
-    setLoading(true);
-    setError("");
-    try {
-      const config = await api.startSync({
-        replaceId: sync.id,
-        keepOnDisconnect,
-        sessionId,
-        localRoot: localRoot.trim(),
-        remoteRoot: remoteRoot.trim(),
-        label: label.trim() || "Sync",
-        stripMetadata,
-        rule,
-        protectedPatterns,
-        dryRun,
-        maxFileSizeKb,
-        syncDeletes,
-        initialSyncOnly,
-        preserveTimestamps: sync.preserve_timestamps,
-        mirrorPermissions: sync.mirror_permissions,
-        excludePatterns: sync.exclude_patterns,
-      });
-      onUpdated(config);
-      onClose();
-    } catch (e: any) {
-      setError(errMsg(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
+function EventRow({ e, label }: { e: SyncEventEntry; label?: string }) {
+  const kindLabel = e.skipped && e.kind === "skipped" ? "Skipped" : EVENT_LABEL[e.kind] ?? e.kind;
+  const tone =
+    e.kind === "error" ? "text-danger" : e.kind === "deleted" ? "text-danger" : e.skipped ? "text-fg-3" : e.kind.startsWith("dry_run") ? "text-warn" : "text-accent-text";
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[300] flex items-center justify-center bg-black/60 backdrop-blur-sm"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <motion.div
-        initial={{ scale: 0.95, y: 10 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.95, y: 10 }}
-        className="bg-void-900 border border-void-600 rounded-xl shadow-2xl w-[480px] max-w-[92vw] flex flex-col max-h-[90vh]"
-      >
-        <div className="flex items-center gap-3 px-5 py-4 bg-void-800 border-b border-void-600 shrink-0 rounded-t-xl">
-          <Pencil size={16} className="text-pylon-violet" />
-          <span className="text-sm font-semibold text-slate-200">Edit Sync Watcher</span>
-          <div className="flex-1" />
-          <button
-            onClick={onClose}
-            className="p-1 rounded hover:bg-void-700 text-slate-500 hover:text-slate-300 transition-colors"
-          >
-            <X size={14} />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
-          <div className="space-y-1.5">
-            <label className="text-[11px] text-slate-400 uppercase tracking-widest">Label</label>
-            <input
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none focus:border-pylon-cyan/50 transition-colors"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                <FolderOpen size={10} /> Local Root
-              </label>
-              <input
-                value={localRoot}
-                onChange={(e) => setLocalRoot(e.target.value)}
-                className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none focus:border-pylon-cyan/50 transition-colors font-mono"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                <Server size={10} /> Remote Root
-              </label>
-              <input
-                value={remoteRoot}
-                onChange={(e) => setRemoteRoot(e.target.value)}
-                className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none focus:border-pylon-violet/50 transition-colors font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] text-slate-400 uppercase tracking-widest">Sync Rule</label>
-            <RulePicker value={rule} onChange={setRule} />
-            <p className="text-[10px] text-slate-600">
-              {RULES.find((r) => r.value === rule)?.desc}
-            </p>
-          </div>
-
-          <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-amber/30 transition-colors">
-            <div
-              onClick={() => setStripMetadata((v) => !v)}
-              className={`relative w-8 h-4 rounded-full transition-colors shrink-0 ${stripMetadata ? "bg-pylon-amber" : "bg-void-600"}`}
-            >
-              <div className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-all ${stripMetadata ? "left-[18px]" : "left-0.5"}`} />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                <Shield size={11} className="text-pylon-amber" />
-                Strip metadata on sync
-              </div>
-              <p className="text-[10px] text-slate-600 mt-0.5">Remove EXIF/location data before uploading</p>
-            </div>
-          </label>
-
-          <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-violet/30 transition-colors">
-            <div
-              onClick={() => setKeepOnDisconnect((v) => !v)}
-              className={`relative w-8 h-4 rounded-full transition-colors shrink-0 ${keepOnDisconnect ? "bg-pylon-violet" : "bg-void-600"}`}
-            >
-              <div className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-all ${keepOnDisconnect ? "left-[18px]" : "left-0.5"}`} />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                <WifiOff size={11} className="text-pylon-violet" />
-                Keep syncing on disconnect
-              </div>
-              <p className="text-[10px] text-slate-600 mt-0.5">Continue watching even if the SSH session drops</p>
-            </div>
-          </label>
-
-          <div className="border border-void-600 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAdvanced((v) => !v)}
-              className="w-full flex items-center gap-2 px-3 py-2 bg-void-800 hover:bg-void-750 text-slate-400 hover:text-slate-300 transition-colors text-[11px] uppercase tracking-widest"
-            >
-              <ChevronDown size={11} className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`} />
-              Advanced Options
-            </button>
-            <AnimatePresence initial={false}>
-              {showAdvanced && (
-                <motion.div
-                  initial={{ height: 0 }}
-                  animate={{ height: "auto" }}
-                  exit={{ height: 0 }}
-                  className="overflow-hidden"
-                >
-                  <div className="p-3 space-y-3 bg-void-850 border-t border-void-600">
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                        <Lock size={9} className="text-pylon-red/70" />
-                        Protected Paths
-                      </label>
-                      <textarea
-                        value={protectedPatternsRaw}
-                        onChange={(e) => setProtectedPatternsRaw(e.target.value)}
-                        rows={3}
-                        placeholder={"uploads\nprivate/**\n*.secret"}
-                        className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-300 placeholder-slate-700 outline-none focus:border-pylon-red/40 transition-colors font-mono resize-none"
-                      />
-                      <p className="text-[10px] text-slate-600">Gitignore-style globs. Matching paths are never overwritten or deleted.</p>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] text-slate-400 uppercase tracking-widest">Max File Size (KB)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={maxFileSizeKbRaw}
-                        onChange={(e) => setMaxFileSizeKbRaw(e.target.value)}
-                        placeholder="Leave blank for no limit"
-                        className="w-full bg-void-800 border border-void-500 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-600 outline-none focus:border-pylon-cyan/50 transition-colors"
-                      />
-                    </div>
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-red/30 transition-colors">
-                      <Toggle checked={syncDeletes} onChange={setSyncDeletes} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <Trash2 size={10} className="text-pylon-red/70" />
-                          Propagate deletions
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">Delete remote files when local files are removed.</p>
-                      </div>
-                    </label>
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-violet/30 transition-colors">
-                      <Toggle checked={dryRun} onChange={setDryRun} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <EyeOff size={10} className="text-pylon-violet" />
-                          Dry run mode
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">Log changes without actually transferring anything.</p>
-                      </div>
-                    </label>
-                    <label className="flex items-center gap-3 cursor-pointer p-2.5 rounded-lg bg-void-800 border border-void-600 hover:border-pylon-amber/30 transition-colors">
-                      <Toggle checked={initialSyncOnly} onChange={setInitialSyncOnly} />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                          <Zap size={10} className="text-pylon-amber" />
-                          Initial sync only
-                        </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">Stop watching after the first flush completes.</p>
-                      </div>
-                    </label>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <p className="text-[10px] text-slate-600 bg-void-800 border border-void-600 rounded-lg px-3 py-2">
-            Saving will stop the current watcher and restart it with the new settings.
-          </p>
-
-          {error && (
-            <p className="text-xs text-pylon-red bg-pylon-red/10 border border-pylon-red/20 rounded-lg px-3 py-2">{error}</p>
-          )}
-
-          <div className="flex gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 px-4 py-2 rounded-lg text-sm text-slate-400 border border-void-500 hover:bg-void-700 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex-1 px-4 py-2 rounded-lg text-sm font-medium bg-pylon-violet/15 border border-pylon-violet/30 text-pylon-violet hover:bg-pylon-violet/25 transition-colors disabled:opacity-50"
-            >
-              {loading ? "Saving…" : "Save & Restart"}
-            </button>
-          </div>
-        </form>
-      </motion.div>
-    </motion.div>
-  );
-}
-
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className={`relative w-7 h-3.5 rounded-full transition-colors shrink-0 ${checked ? "bg-pylon-cyan" : "bg-void-500"}`}
-    >
-      <div className={`absolute top-0.5 w-2.5 h-2.5 rounded-full bg-white shadow transition-all ${checked ? "left-[15px]" : "left-0.5"}`} />
-    </button>
+    <div className={`flex h-7 items-center gap-3 rounded-xs px-2 text-xs hover:bg-hover ${e.skipped && e.kind !== "error" ? "opacity-70" : ""}`}>
+      <span className={`w-[92px] shrink-0 font-medium ${tone}`}>{kindLabel}</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-fg-2" title={e.relPath}>{e.relPath}</span>
+      {label && <span className="hidden max-w-[120px] shrink-0 truncate text-2xs text-fg-3 md:inline">{label}</span>}
+      <span className="tabular w-[84px] shrink-0 whitespace-nowrap text-right text-2xs text-fg-3">
+        {new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+      </span>
+    </div>
   );
 }
 
 export function SyncPanel() {
   const store = useSyncStore();
   const { syncs, suspendedSyncs, events, errors, confirms } = store;
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [selectedSyncId, setSelectedSyncId] = useState<string | null>(null);
-  const [editingSync, setEditingSync] = useState<SyncConfig | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<SyncConfig | null>(null);
   const { activeSessionId, connections } = useConnectionStore();
   const activeConnection = connections.find((c) => c.id === activeSessionId);
-  const canAddWatcher = activeConnection?.from_vault === true;
+  const canAdd = activeConnection?.from_vault === true;
 
   useEffect(() => {
     api.listSyncs().then(store.setSyncs).catch(() => {});
@@ -765,356 +356,178 @@ export function SyncPanel() {
   }, []);
 
   useEffect(() => {
-    if (selectedSyncId && !syncs.find((s) => s.id === selectedSyncId)) {
-      setSelectedSyncId(null);
-    }
-  }, [syncs, selectedSyncId]);
+    if (selectedId && !syncs.find((s) => s.id === selectedId)) setSelectedId(null);
+  }, [syncs, selectedId]);
 
-  async function stopSync(id: string) {
+  async function stopSync(s: SyncConfig) {
     try {
-      await api.stopSync(id);
-      store.removeSync(id);
+      await api.stopSync(s.id);
+      store.removeSync(s.id);
+      toast.info(`Stopped watching ${s.label}`, "Files already on the server stay there.");
     } catch (e) {
-      toast.error("Failed to stop watcher", errMsg(e));
+      toast.error(`Couldn't stop ${s.label}`, errMsg(e));
     }
   }
 
-  async function deleteSuspendedSync(id: string) {
+  async function removeSuspended(id: string) {
     try {
       await api.deleteSuspendedSync(id);
       store.removeSuspendedSync(id);
     } catch (e) {
-      toast.error("Failed to remove suspended watcher", errMsg(e));
+      toast.error("Couldn't remove the watcher", errMsg(e));
     }
   }
 
-  async function handleRuleChange(syncId: string, rule: SyncRule) {
-    const prev = syncs.find((s) => s.id === syncId)?.rule;
-    store.patchSyncRule(syncId, rule);
+  async function changeRule(id: string, rule: SyncRule) {
+    const prev = syncs.find((s) => s.id === id)?.rule;
+    store.patchSyncRule(id, rule);
     try {
-      await api.updateSyncRule(syncId, rule);
+      await api.updateSyncRule(id, rule);
     } catch (e) {
-      if (prev !== undefined) store.patchSyncRule(syncId, prev);
-      toast.error("Failed to update sync rule", errMsg(e));
+      if (prev !== undefined) store.patchSyncRule(id, prev);
+      toast.error("Couldn't change the rule", errMsg(e));
     }
   }
 
-  async function handleKeepOnDisconnect(syncId: string, keep: boolean) {
-    store.patchSyncKeepOnDisconnect(syncId, keep);
+  async function changeKeep(id: string, keep: boolean) {
+    store.patchSyncKeepOnDisconnect(id, keep);
     try {
-      await api.updateSyncKeepOnDisconnect(syncId, keep);
+      await api.updateSyncKeepOnDisconnect(id, keep);
     } catch (e) {
-      store.patchSyncKeepOnDisconnect(syncId, !keep);
-      toast.error("Failed to update keep-on-disconnect", errMsg(e));
+      store.patchSyncKeepOnDisconnect(id, !keep);
+      toast.error("Couldn't change that setting", errMsg(e));
     }
   }
 
-  async function handleDryRunChange(syncId: string, dryRun: boolean) {
-    store.patchSyncDryRun(syncId, dryRun);
+  async function changeDryRun(id: string, dryRun: boolean) {
+    store.patchSyncDryRun(id, dryRun);
     try {
-      await api.updateSyncDryRun(syncId, dryRun);
+      await api.updateSyncDryRun(id, dryRun);
     } catch (e) {
-      store.patchSyncDryRun(syncId, !dryRun);
-      toast.error("Failed to update dry run", errMsg(e));
+      store.patchSyncDryRun(id, !dryRun);
+      toast.error("Couldn't change dry run", errMsg(e));
     }
   }
 
-  async function handleDecide(requestId: string, approved: boolean) {
+  async function decide(requestId: string, approved: boolean) {
     try {
       await api.confirmSyncOperation(requestId, approved);
     } catch (e) {
-      toast.error("Failed to confirm sync operation", errMsg(e));
+      toast.error("Couldn't send your answer", errMsg(e));
     }
     store.removeConfirm(requestId);
   }
 
-  const confirmsForSync = (id: string) => confirms.filter((c) => c.sync_id === id);
-  const visibleEvents = selectedSyncId
-    ? events.filter((e) => e.syncId === selectedSyncId)
-    : events;
-  const selectedSync = syncs.find((s) => s.id === selectedSyncId);
+  const selected = syncs.find((s) => s.id === selectedId);
+  const labelById = useMemo(() => Object.fromEntries(syncs.map((s) => [s.id, s.label])), [syncs]);
+  const visibleEvents = selected ? events.filter((e) => e.syncId === selected.id) : events;
+  const watching = syncs.filter((s) => s.active).length;
 
   return (
-    <div className="flex flex-col h-full bg-void-900">
-      <div className="flex items-center gap-3 px-4 py-3 bg-void-800 border-b border-void-600 shrink-0">
-        <FolderSync size={16} className="text-pylon-cyan" />
-        <span className="text-sm font-semibold text-slate-200">Sync</span>
-        {syncs.length > 0 && (
-          <span className="px-1.5 py-0.5 rounded-full bg-pylon-cyan/15 text-pylon-cyan text-[10px] font-semibold">
-            {syncs.length} active
-          </span>
-        )}
-        {confirms.length > 0 && (
-          <span className="px-1.5 py-0.5 rounded-full bg-pylon-amber/15 text-pylon-amber text-[10px] font-semibold animate-pulse">
-            {confirms.length} pending
-          </span>
-        )}
+    <div className="flex h-full flex-col">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-1 bg-ground px-4 py-2">
+        <h1 className="display text-xl text-fg">Sync</h1>
+        <span className="tabular flex items-center gap-2 text-xs text-fg-3">
+          <span>{watching ? `${watching} watching` : "No watchers running"}</span>
+          {confirms.length > 0 && <span className="text-warn">{confirms.length} waiting for you</span>}
+        </span>
         <div className="flex-1" />
-        <button
-          onClick={() => setShowAddModal(true)}
-          disabled={!canAddWatcher}
-          title={!canAddWatcher ? "Requires a ZVault connection" : undefined}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-pylon-cyan/10 border border-pylon-cyan/20 text-pylon-cyan hover:bg-pylon-cyan/20 transition-colors disabled:opacity-30"
-        >
-          <Plus size={12} /> Add Watcher
-        </button>
+        {!canAdd && <span className="text-2xs text-fg-3">{activeSessionId ? "Watchers need a server saved in ZVault" : "Connect to a ZVault server first"}</span>}
+        <Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={() => setAdding(true)} disabled={!canAdd}>
+          Add watcher
+        </Button>
       </div>
 
       <AnimatePresence initial={false}>
-        {confirms.map((req) => (
-          <ConfirmBanner key={req.request_id} req={req} onDecide={handleDecide} />
-        ))}
+        {confirms.map((req) => <ConfirmRow key={req.request_id} req={req} onDecide={decide} />)}
       </AnimatePresence>
 
-      <div className="flex-1 overflow-hidden flex min-h-0">
-        <div className="w-72 border-r border-void-600 overflow-y-auto p-3 space-y-2 shrink-0">
-          {syncs.length === 0 && suspendedSyncs.length === 0 ? (
-            <div className="flex h-48 flex-col items-center justify-center gap-3 px-3 text-slate-500">
-              <RefreshCw size={22} className="text-slate-600" />
-              <div className="text-center">
-                <p className="text-[13px] text-slate-300">No watchers yet</p>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  {activeSessionId
-                    ? "Add a watcher to push local changes to this server as you save."
-                    : "Connect to a server saved in ZVault, then add a watcher."}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <>
-            {syncs.map((s) => {
-              const hasError = !!errors[s.id];
-              const pendingCount = confirmsForSync(s.id).length;
-              const isSelected = selectedSyncId === s.id;
-
-              return (
-                <div
-                  key={s.id}
-                  onClick={() => setSelectedSyncId(isSelected ? null : s.id)}
-                  className={`bg-void-800 border rounded-lg p-3 space-y-2.5 cursor-pointer transition-all
-                    ${hasError
-                      ? "border-pylon-red/30 bg-pylon-red/5 hover:border-pylon-red/50"
-                      : isSelected
-                        ? "border-pylon-cyan/40 bg-pylon-cyan/5"
-                        : "border-void-600 hover:border-void-500"
-                    }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2 h-2 rounded-full shrink-0 ${
-                      hasError ? "bg-pylon-red" :
-                      s.keep_on_disconnect ? "bg-pylon-violet animate-pulse" :
-                      "bg-pylon-cyan animate-pulse"
-                    }`} />
-                    <span className="text-sm text-slate-200 truncate flex-1 font-medium">{s.label}</span>
-                    {pendingCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-pylon-amber/15 text-pylon-amber text-[10px] font-semibold">
-                        {pendingCount}
-                      </span>
-                    )}
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setEditingSync(s); }}
-                      title="Edit watcher"
-                      className="flex items-center justify-center w-5 h-5 rounded bg-void-700 hover:bg-pylon-violet/20 border border-void-500 hover:border-pylon-violet/40 text-slate-500 hover:text-pylon-violet transition-all shrink-0"
-                    >
-                      <Pencil size={10} />
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); stopSync(s.id); }}
-                      title="Stop watcher"
-                      className="flex items-center justify-center w-5 h-5 rounded bg-void-700 hover:bg-pylon-red/20 border border-void-500 hover:border-pylon-red/40 text-slate-500 hover:text-pylon-red transition-all shrink-0"
-                    >
-                      <X size={10} />
-                    </button>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-                      <FolderOpen size={9} className="shrink-0" />
-                      <span className="truncate font-mono">{s.local_root}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[10px] text-slate-600">
-                      <span className="text-pylon-cyan/40 shrink-0">→</span>
-                      <span className="truncate font-mono">{s.remote_root}</span>
-                    </div>
-                  </div>
-
-                  {hasError && (
-                    <p className="text-[10px] text-pylon-red/80 font-mono truncate">{errors[s.id]}</p>
-                  )}
-
-                  <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
-                    <p className="text-[10px] text-slate-600 uppercase tracking-widest mb-1">Rule</p>
-                    <RulePicker value={s.rule ?? "always_overwrite"} onChange={(r) => handleRuleChange(s.id, r)} compact />
-                  </div>
-
-                  <div
-                    className="flex items-center gap-2 pt-0.5"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <WifiOff size={9} className={s.keep_on_disconnect ? "text-pylon-violet" : "text-slate-600"} />
-                    <span className="text-[10px] text-slate-500 flex-1">Keep syncing on disconnect</span>
-                    <Toggle
-                      checked={s.keep_on_disconnect ?? false}
-                      onChange={(v) => handleKeepOnDisconnect(s.id, v)}
-                    />
-                  </div>
-
-                  <div
-                    className="flex items-center gap-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <EyeOff size={9} className={s.dry_run ? "text-pylon-violet" : "text-slate-600"} />
-                    <span className="text-[10px] text-slate-500 flex-1">Dry run (no transfers)</span>
-                    <Toggle
-                      checked={s.dry_run ?? false}
-                      onChange={(v) => handleDryRunChange(s.id, v)}
-                    />
-                  </div>
-
-                  {(s.protected_patterns?.length > 0 || s.max_file_size_kb || s.sync_deletes || s.initial_sync_only) && (
-                    <div className="flex flex-wrap gap-1 pt-0.5" onClick={(e) => e.stopPropagation()}>
-                      {s.protected_patterns?.length > 0 && (
-                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-pylon-red/10 border border-pylon-red/20 text-pylon-red/70 text-[9px]">
-                          <Lock size={8} />{s.protected_patterns.length} protected
-                        </span>
-                      )}
-                      {s.max_file_size_kb && (
-                        <span className="px-1.5 py-0.5 rounded bg-void-600 text-slate-500 text-[9px]">
-                          max {s.max_file_size_kb} KB
-                        </span>
-                      )}
-                      {s.sync_deletes && (
-                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-pylon-red/10 border border-pylon-red/20 text-pylon-red/70 text-[9px]">
-                          <Trash2 size={8} />deletes on
-                        </span>
-                      )}
-                      {s.initial_sync_only && (
-                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-pylon-amber/10 border border-pylon-amber/20 text-pylon-amber/70 text-[9px]">
-                          <Zap size={8} />one-shot
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {suspendedSyncs.map((s) => (
-              <div
-                key={s.id}
-                className="bg-void-800/50 border border-void-600/50 rounded-lg p-3 space-y-2 opacity-60"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-slate-600 shrink-0" />
-                  <span className="text-sm text-slate-400 truncate flex-1 font-medium">{s.label}</span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-void-600 text-slate-500 uppercase tracking-wider shrink-0">suspended</span>
-                  <button
-                    onClick={() => deleteSuspendedSync(s.id)}
-                    title="Remove suspended watcher"
-                    className="flex items-center justify-center w-5 h-5 rounded bg-void-700 hover:bg-pylon-red/20 border border-void-500 hover:border-pylon-red/40 text-slate-600 hover:text-pylon-red transition-all shrink-0"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-600">
-                    <FolderOpen size={9} className="shrink-0" />
-                    <span className="truncate font-mono">{s.local_root}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-700">
-                    <span className="text-pylon-cyan/20 shrink-0">→</span>
-                    <span className="truncate font-mono">{s.remote_root}</span>
-                  </div>
-                </div>
-                <p className="text-[10px] text-slate-700 flex items-center gap-1.5">
-                  <WifiOff size={9} />
-                  Waiting for ZVault — {s.expected_host}:{s.expected_port}
-                </p>
-              </div>
-            ))}
-            </>
-          )}
-        </div>
-
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          <div className="flex items-center gap-2 px-3 py-2 border-b border-void-700 shrink-0">
-            {selectedSync ? (
-              <>
-                <button
-                  onClick={() => setSelectedSyncId(null)}
-                  className="p-1 rounded hover:bg-void-700 text-slate-500 hover:text-slate-300 transition-colors"
-                >
-                  <ArrowLeft size={11} />
-                </button>
-                <span className="w-1.5 h-1.5 rounded-full bg-pylon-cyan animate-pulse shrink-0" />
-                <span className="text-[11px] text-slate-400 font-semibold truncate">{selectedSync.label}</span>
-              </>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-[300px] shrink-0 flex-col border-r border-line-1 lg:w-[340px]">
+          <div className="flex h-9 shrink-0 items-center border-b border-line-1 px-4 text-2xs font-semibold text-fg-3">Watchers</div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            {syncs.length === 0 && suspendedSyncs.length === 0 ? (
+              <EmptyState
+                icon={<RefreshCw size={18} />}
+                title="No watchers yet"
+                hint={canAdd ? "Add one to upload a local folder to this server every time you save." : "Connect to a server saved in ZVault, then add a watcher."}
+                action={canAdd ? <Button size="sm" icon={<Plus size={13} />} onClick={() => setAdding(true)}>Add watcher</Button> : undefined}
+              />
             ) : (
-              <span className="text-[10px] text-slate-600 uppercase tracking-widest font-semibold">All Events</span>
-            )}
-            {visibleEvents.length > 0 && (
-              <span className="ml-auto text-[10px] text-slate-700">{visibleEvents.length}</span>
+              <div className="space-y-0.5">
+                {syncs.map((s) => (
+                  <WatcherRow
+                    key={s.id}
+                    s={s}
+                    selected={selectedId === s.id}
+                    error={errors[s.id]}
+                    pending={confirms.filter((c) => c.sync_id === s.id).length}
+                    onSelect={() => setSelectedId(selectedId === s.id ? null : s.id)}
+                    onEdit={() => setEditing(s)}
+                    onStop={() => stopSync(s)}
+                  />
+                ))}
+                {suspendedSyncs.map((s) => <SuspendedRow key={s.id} s={s} onRemove={() => removeSuspended(s.id)} />)}
+              </div>
             )}
           </div>
+        </div>
 
-          <div className="flex-1 overflow-y-auto p-3">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line-1 px-4">
+            <span className="min-w-0 truncate text-2xs font-semibold text-fg-3">{selected ? selected.label : "All changes"}</span>
+            {selected && (
+              <Button size="xs" variant="ghost" onClick={() => setSelectedId(null)}>Show all</Button>
+            )}
+            <span className="tabular ml-auto text-2xs text-fg-3">{visibleEvents.length ? `${visibleEvents.length} logged` : ""}</span>
+          </div>
+          {selected && (
+            <div className="shrink-0 border-b border-line-1 px-4 py-1">
+              <SettingRow label="When a file changes" hint={RULES.find((r) => r.value === selected.rule)?.desc}>
+                <Select size="sm" value={selected.rule ?? "always_overwrite"} onChange={(r) => changeRule(selected.id, r)} options={RULE_OPTIONS} label="When a file changes" minWidth={280} className="!w-[190px]" />
+              </SettingRow>
+              <SettingRow label="Keep syncing when disconnected" hint="Changes wait and go up when ZVault reconnects the server.">
+                <Switch checked={selected.keep_on_disconnect ?? false} onChange={(v) => changeKeep(selected.id, v)} label="Keep syncing when disconnected" />
+              </SettingRow>
+              <SettingRow label="Dry run" hint="Log what would change, and leave the server alone.">
+                <Switch checked={selected.dry_run ?? false} onChange={(v) => changeDryRun(selected.id, v)} label="Dry run" />
+              </SettingRow>
+              {(selected.protected_patterns?.length > 0 || selected.max_file_size_kb || selected.sync_deletes) && (
+                <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line-1 py-2.5 text-2xs text-fg-3">
+                  {selected.protected_patterns?.length > 0 && <span>Protected: <span className="font-mono text-fg-2">{selected.protected_patterns.join(", ")}</span></span>}
+                  {selected.max_file_size_kb && <span className="tabular">Skips files over {formatBytes(selected.max_file_size_kb * 1024)}</span>}
+                  {selected.sync_deletes && <span className="text-danger">Mirrors deletions</span>}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
             {visibleEvents.length === 0 ? (
-              <div className="flex h-32 flex-col items-center justify-center gap-2 text-slate-500">
-                <Zap size={18} className="text-slate-600" />
-                <p className="text-xs">Changes will appear here as they sync</p>
-              </div>
+              <EmptyState
+                title="No changes yet"
+                hint={syncs.length ? "Save a file in a watched folder and it shows up here as it goes to the server." : "Changes show up here once a watcher is running."}
+              />
             ) : (
-              <AnimatePresence initial={false}>
-                {visibleEvents.map((e) => (
-                  <motion.div
-                    key={e.id}
-                    initial={{ opacity: 0, x: -6 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    className={`flex items-center gap-2 py-0.5 font-mono text-xs ${e.skipped ? "opacity-50" : ""}`}
-                  >
-                    <Zap
-                      size={8}
-                      className={
-                        e.skipped ? "text-slate-600 shrink-0" :
-                        e.kind === "deleted" ? "text-pylon-red/60 shrink-0" :
-                        "text-pylon-cyan shrink-0"
-                      }
-                    />
-                    <span className="flex-1 truncate text-slate-300" title={e.relPath}>{e.relPath}</span>
-                    <span className={`text-[10px] shrink-0 ${
-                      e.skipped        ? "text-slate-700" :
-                      e.kind === "deleted"   ? "text-pylon-red/60" :
-                      e.kind === "modified"  ? "text-pylon-amber/60" :
-                      "text-pylon-green/60"
-                    }`}>{e.skipped ? "skipped" : e.kind}</span>
-                    <span className="tabular w-16 shrink-0 text-right text-[10px] text-slate-600">{new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
+              visibleEvents.map((e) => <EventRow key={e.id} e={e} label={selected ? undefined : labelById[e.syncId]} />)
             )}
           </div>
         </div>
       </div>
 
       <AnimatePresence>
-        {showAddModal && activeSessionId && (
-          <AddWatcherModal
-            key="add-watcher"
-            sessionId={activeSessionId}
-            onClose={() => setShowAddModal(false)}
-            onAdd={(cfg) => store.addSync(cfg)}
-          />
+        {adding && activeSessionId && (
+          <WatcherModal key="add-watcher" sessionId={activeSessionId} onClose={() => setAdding(false)} onSaved={(cfg) => store.addSync(cfg)} />
         )}
-        {editingSync && activeSessionId && (
-          <EditWatcherModal
+        {editing && activeSessionId && (
+          <WatcherModal
             key="edit-watcher"
-            sync={editingSync}
+            sync={editing}
             sessionId={activeSessionId}
-            onClose={() => setEditingSync(null)}
-            onUpdated={(cfg) => {
-              store.removeSync(editingSync.id);
+            onClose={() => setEditing(null)}
+            onSaved={(cfg) => {
+              store.removeSync(editing.id);
               store.addSync(cfg);
-              setEditingSync(null);
+              setEditing(null);
             }}
           />
         )}

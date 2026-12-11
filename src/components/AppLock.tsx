@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Lock } from "lucide-react";
-import { Button, Input, PylonMark } from "./ui/primitives";
+import { AppIcon, Button, Input } from "./ui/primitives";
 
 const LOCK_KEY = "pylon-app-lock-hash";
 const LEGACY_SETUP_KEY = "pylon-app-lock-setup-done";
@@ -86,7 +86,7 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-void-950" data-tauri-drag-region>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-panel" data-tauri-drag-region>
       <motion.form
         onSubmit={unlock}
         initial={{ opacity: 0, y: 8 }}
@@ -94,11 +94,9 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
         transition={{ duration: 0.18 }}
         className="flex w-[320px] flex-col items-center"
       >
-        <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-void-600 bg-void-800 text-pylon-cyan">
-          <PylonMark size={24} />
-        </div>
-        <h1 className="text-[15px] font-semibold text-slate-100">Pylon is locked</h1>
-        <p className="mb-5 mt-1 text-xs text-slate-500">Enter your app password to continue.</p>
+        <AppIcon size={64} className="mb-3" />
+        <h1 className="display text-xl text-fg">Pylon is locked</h1>
+        <p className="mb-5 mt-1 text-xs text-fg-3">Enter your app password to continue.</p>
         <motion.div key={shake} animate={shake ? { x: [0, -6, 6, -4, 4, 0] } : {}} transition={{ duration: 0.32 }} className="w-full">
           <Input
             ref={inputRef}
@@ -107,10 +105,10 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
             onChange={(e) => { setPw(e.target.value); setErr(""); }}
             placeholder="Password"
             aria-invalid={!!err}
-            className={err ? "!border-pylon-red/60" : ""}
+            className="text-center"
           />
         </motion.div>
-        <p className="mt-1.5 h-4 self-start text-xs text-pylon-red">{err}</p>
+        <p className="mt-1.5 h-4 self-start text-xs text-danger">{err}</p>
         <Button type="submit" variant="primary" className="mt-2 w-full justify-center" disabled={!pw || busy}>
           <Lock size={13} /> {busy ? "Checking…" : "Unlock"}
         </Button>

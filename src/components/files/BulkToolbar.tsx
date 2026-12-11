@@ -24,8 +24,8 @@ export function BulkToolbar({ count, side, canTransfer, transferTarget, onUpload
       transition={{ duration: 0.14 }}
       className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3"
     >
-      <div className="pointer-events-auto flex items-center gap-1 rounded-lg bg-void-700 p-1 pl-3 shadow-popover">
-        <span className="tabular mr-2 text-xs font-medium text-slate-200">{count} selected</span>
+      <div className="pointer-events-auto flex items-center gap-1 rounded-md bg-raised p-1 pl-3 shadow-float">
+        <span className="tabular mr-2 text-xs font-medium text-fg">{count} selected</span>
         {side === "local" ? (
           <>
             <Button size="sm" variant="primary" icon={<Upload size={13} />} onClick={onUpload} disabled={!canTransfer} title={canTransfer ? `Upload to ${transferTarget}` : "Not connected"}>
@@ -41,7 +41,7 @@ export function BulkToolbar({ count, side, canTransfer, transferTarget, onUpload
           </Button>
         )}
         <Button size="sm" variant="danger-ghost" icon={<Trash2 size={13} />} onClick={onDelete}>Delete</Button>
-        <div className="mx-0.5 h-4 w-px bg-void-500" />
+        <div className="mx-0.5 h-4 w-px bg-line-3" />
         <IconButton onClick={onDeselect} title="Clear selection (Esc)"><X size={14} /></IconButton>
       </div>
     </motion.div>

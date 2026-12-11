@@ -140,7 +140,7 @@ export function LocalPane() {
         toast.error(`Could not clean ${f.name}`, errMsg(e));
       }
     }
-    toast.success("Metadata removed", `${files.length} file(s) · ${removed} field(s)`);
+    toast.success("Metadata removed", `${removed} ${removed === 1 ? "field" : "fields"} from ${files.length} ${files.length === 1 ? "file" : "files"}`);
     refreshLocal();
   }
 
@@ -202,12 +202,10 @@ export function LocalPane() {
   const filtering = localFilter.trim() !== "" || typeFilter !== "all";
 
   return (
-    <div data-pane="local" className="relative flex h-full min-w-0 flex-col bg-void-800" onPointerDownCapture={() => setActivePane("local")}>
+    <div data-pane="local" className="relative flex h-full min-w-0 flex-col bg-raised" onPointerDownCapture={() => setActivePane("local")}>
       <PaneHeader
         pane="local"
         label="Local"
-        icon={<HardDrive size={13} />}
-        accentClass="bg-pylon-cyan/12 text-pylon-cyan"
         canBack={localHistoryIndex > 0}
         canForward={localHistoryIndex < localHistory.length - 1}
         onBack={navigateLocalBack}
@@ -255,10 +253,10 @@ export function LocalPane() {
           empty={
             localLoading ? null : localError ? (
               <EmptyState icon={<HardDrive size={18} />} title="Can't open this folder" hint={localError}
-                action={<button onClick={() => navigateLocal(home ?? "/")} className="rounded-md border border-void-500 px-3 py-1.5 text-xs text-slate-300 hover:bg-void-700">Go to home folder</button>} />
+                action={<button onClick={() => navigateLocal(home ?? "/")} className="rounded-sm border border-line-2 px-3 py-1.5 text-xs text-fg-2 hover:bg-hover">Go to home folder</button>} />
             ) : filtering ? (
               <EmptyState icon={<FolderOpen size={18} />} title="No matches" hint={localFilter ? `Nothing here matches “${localFilter}”.` : "No items of this type."}
-                action={<button onClick={() => { setLocalFilter(""); setTypeFilter("all"); }} className="text-xs text-pylon-cyan hover:underline">Clear filter</button>} />
+                action={<button onClick={() => { setLocalFilter(""); setTypeFilter("all"); }} className="text-xs text-accent-text hover:underline">Clear filter</button>} />
             ) : (
               <EmptyState icon={<FolderOpen size={18} />} title="This folder is empty" />
             )

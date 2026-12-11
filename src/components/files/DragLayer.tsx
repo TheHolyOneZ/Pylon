@@ -11,12 +11,12 @@ export function DragLayer() {
   const VerbIcon = cross ? (overPane === "remote" ? ArrowUpFromLine : ArrowDownToLine) : MoveRight;
   return createPortal(
     <div className="pointer-events-none fixed z-[10000]" style={{ left: x + 14, top: y + 12 }}>
-      <div className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-popover ${verb ? "border-pylon-cyan/40 bg-void-800 text-slate-100" : "border-void-500 bg-void-800/95 text-slate-400"}`}>
-        {first?.is_dir ? <Folder size={13} className="text-pylon-violet" /> : <File size={13} className="text-slate-400" />}
+      <div className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs shadow-float ${verb ? "border-accent/40 bg-raised text-fg" : "border-line-2 bg-raised/95 text-fg-2"}`}>
+        {first?.is_dir ? <Folder size={13} className="text-fg-2" /> : <File size={13} className="text-fg-2" />}
         <span className="max-w-[220px] truncate">{items.length > 1 ? `${items.length} items` : first?.name}</span>
         {verb && (
-          <span className="flex items-center gap-1 rounded bg-pylon-cyan/15 px-1.5 py-0.5 text-[11px] font-medium text-pylon-cyan">
-            <VerbIcon size={11} /> {verb}{overDir ? ` → ${overDir.split("/").pop()}` : ""}
+          <span className="flex items-center gap-1 rounded-sm bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent-text">
+            <VerbIcon size={11} /> {verb}{overDir ? ` to ${overDir.split("/").pop()}` : ""}
           </span>
         )}
       </div>
